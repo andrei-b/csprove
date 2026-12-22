@@ -1,0 +1,47 @@
+{
+  "name": "csprove",
+  "displayName": "CSProve",
+  "description": "Verify C# contracts and inspect counterexamples with CSProve and Z3.",
+  "publisher": "andrei-b",
+  "version": "1.3.2",
+  "license": "MIT",
+  "repository": "https://github.com/andrei-b/csprove.git",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Linters", "Programming Languages"],
+  "activationEvents": ["onLanguage:csharp"],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "scripts": {
+    "build": "dotnet publish ../Verifier/Verifier.csproj -c Release -p:UseAppHost=false -o engine"
+  },
+  "contributes": {
+    "commands": [
+      { "command": "csprove.verifyProject", "category": "CSProve", "title": "Verify Project", "icon": "$(shield)" },
+      { "command": "csprove.verifyMethod", "category": "CSProve", "title": "Verify Method" },
+      { "command": "csprove.findCounterexample", "category": "CSProve", "title": "Find Counterexample" },
+      { "command": "csprove.showOutput", "category": "CSProve", "title": "Show Output" },
+      { "command": "csprove.clear", "category": "CSProve", "title": "Clear Results" }
+    ],
+    "menus": {
+      "editor/title": [
+        { "command": "csprove.verifyProject", "when": "editorLangId == csharp && resourceScheme == file", "group": "navigation" }
+      ],
+      "editor/context": [
+        { "command": "csprove.verifyMethod", "when": "editorLangId == csharp && resourceScheme == file", "group": "csprove@1" },
+        { "command": "csprove.findCounterexample", "when": "editorLangId == csharp && resourceScheme == file", "group": "csprove@2" }
+      ]
+    },
+    "configuration": {
+      "title": "CSProve",
+      "properties": {
+        "csprove.dotnetPath": { "type": "string", "default": "dotnet", "scope": "machine", "description": "Path to the .NET SDK executable." },
+        "csprove.z3Directory": { "type": "string", "default": "", "scope": "machine", "description": "Directory containing the Z3 executable. Defaults to PATH." },
+        "csprove.verifyOnSave": { "type": "boolean", "default": false, "scope": "resource", "description": "Build and verify the nearest C# project after saving C# files." },
+        "csprove.configuration": { "type": "string", "enum": ["Debug", "Release"], "default": "Release", "scope": "resource", "description": "Build configuration for verification." }
+      }
+    }
+  }
+}

@@ -67,3 +67,6 @@ __pycache__/
 # Source backups created by explicit repair application
 *.cs.*.bak
 *.cs.*.tmp
+
+/vscode/engine/
+/vscode/*.vsix

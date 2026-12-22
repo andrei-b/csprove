@@ -9,11 +9,17 @@ if (args is ["--version"])
 if (args.Length == 0 || args.Contains("--help"))
 {
     Console.WriteLine("Usage: csprove assembly.dll [--method Namespace.Type.Method] [--json | --msbuild] [--obligation N] [--infer | --candidate EXPR]");
+    Console.WriteLine("Editor: csprove assembly.dll --list-methods");
     Console.WriteLine("Verification: [--solver process|native] [--cross-check] [--profile]");
     Console.WriteLine("Evidence: --method Type.Name [--obligation N] [--export-smt2 FILE] [--core] [--certificate DIR --signature Cpc.eo]");
     Console.WriteLine("Counterexamples: --method Type.Name --find [--bound 0..5] [--minimize] [--replay JSON] [--xunit | --json]");
     Console.WriteLine("Repair: --method Type.Name --sources DIR (--diagnose | --repair [--replacement EXPR] [--apply])");
     return args.Length == 0 ? 2 : 0;
+}
+if (args is [var assembly, "--list-methods"])
+{
+    try { Console.WriteLine(JsonSerializer.Serialize(Checker.ListMethods(assembly))); return 0; }
+    catch (Exception e) { Console.Error.WriteLine($"Cannot list contract methods: {e.Message}"); return 2; }
 }
 if (args.Contains("--find"))
 {

@@ -7,7 +7,7 @@ public sealed record Report(string Method, string Status, string Detail,
     [property: JsonPropertyName("Inputs")] Dictionary<string,object>? Values = null,
     [property: JsonPropertyName("Result")] object? ReturnValue = null)
 {
-    [JsonIgnore] internal string? SourceLocation { get; init; }
+    public string? SourceLocation { get; init; }
     // Compatibility accessors for the original Int32 replay tests.
     [JsonIgnore] public Dictionary<string,int>? Inputs => Values != null && Values.Values.All(v => v is int)
         ? Values.ToDictionary(p => p.Key, p => (int)p.Value) : null;
@@ -44,6 +44,8 @@ public sealed record Report(string Method, string Status, string Detail,
     public string[] Ensures { get; init; } = [];
 }
 
+internal sealed record MethodSite(string Method, string Signature, string? File, int StartLine, int EndLine);
+
 internal static partial class Checker
 {
     const string Decreases = "MiniRattle.DecreasesAttribute";
@@ -56,6 +58,27 @@ internal static partial class Checker
         ReadSymbols = true, SymbolReaderProvider = new Mono.Cecil.Cil.DefaultSymbolReaderProvider(false),
         ThrowIfSymbolsAreNotMatching = false
     });
+
+    static IEnumerable<MethodDefinition> Annotated(ModuleDefinition module) =>
+        module.GetTypes().SelectMany(t => t.Methods)
+            .Where(m => m.CustomAttributes.Any(a => a.AttributeType.FullName is Requires or Ensures or Modifies or Decreases)
+                || (!m.IsStatic && (m.IsConstructor || m.IsPublic) &&
+                    m.DeclaringType.CustomAttributes.Any(a => a.AttributeType.FullName == "MiniRattle.InvariantAttribute")));
+
+    // Let editor clients select overloads by exact metadata signature without running the solver.
+    internal static MethodSite[] ListMethods(string file)
+    {
+        using var module = Open(file);
+        return Annotated(module).Select(m =>
+        {
+            var points = m.DebugInformation.SequencePoints.Where(p => !p.IsHidden).ToList();
+            var source = points.FirstOrDefault()?.Document.Url;
+            var lines = points.Where(p => p.Document.Url == source).ToList();
+            return new MethodSite($"{m.DeclaringType.FullName}.{m.Name}",m.FullName,source,
+                lines.Count == 0 ? 0 : lines.Min(p => p.StartLine),
+                lines.Count == 0 ? 0 : lines.Max(p => p.EndLine));
+        }).ToArray();
+    }
 
     public static List<Report> Verify(string file, string? filter = null, IReadOnlySet<string>? trustedProofs = null, int? obligation = null, CSProve.SolverOptions? options = null)
     {
@@ -71,11 +94,7 @@ internal static partial class Checker
         if (options.CrossCheck || options.Profile || options.Backend == CSProve.SolverBackend.Native)
             trustedProofs = null;
         using var native = options.Backend == CSProve.SolverBackend.Native ? new NativeContexts() : null;
-        var registry = module.GetTypes().SelectMany(t => t.Methods)
-            .Where(m => m.CustomAttributes.Any(a => a.AttributeType.FullName is Requires or Ensures or Modifies or Decreases)
-                || (!m.IsStatic && (m.IsConstructor || m.IsPublic) &&
-                    m.DeclaringType.CustomAttributes.Any(a => a.AttributeType.FullName == "MiniRattle.InvariantAttribute")))
-            .ToHashSet();
+        var registry = Annotated(module).ToHashSet();
         if (targetMethod != null) registry.Add(targetMethod);
         var groups = RecursiveGroups(registry);
         var done = new Dictionary<MethodDefinition, Report>();

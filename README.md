@@ -2,6 +2,16 @@
 
 A C# contract verifier inspired by Rattle.
 
+## VS Code
+
+Install the [CSProve extension](vscode/README.md) from its VSIX, open this folder and try **CSProve: Find Counterexample** on BrokenShipping in [Everyday.cs](Samples/Everyday.cs#L9). Use the shield button to verify the whole project and click a finding in Problems to see its source.
+
+### Verifying numeric loops
+
+[BatchPricing.cs](VSCodeDemo/BatchPricing.cs) shows how to verify in-place price limits and an exact maximum deviation using loop invariants and quantifiers. Open [VSCodeDemo](VSCodeDemo/README.md) with extension 1.3.2 or build the verifier from source.
+
+CSProve models the signed int and long overloads of Math.Min, Math.Max, Math.Abs and Math.Clamp. Collection proofs use int arithmetic. Math.Abs requires excluding the minimum signed value, and Math.Clamp requires ordered limits. Violations produce exception obligations.
+
 ## MiniRattle 1.3
 
 See [the Windows demo, SQLite and MCP guide](Agent.md) for the new features.

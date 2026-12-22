@@ -207,6 +207,57 @@ internal sealed partial class Interpreter(MethodDefinition method, Formula formu
         return formula.Bind(type.Normalize(x), width: type.StackWidth());
     }
 
+    // Recognize only signed framework overloads. User-defined types named Math
+    // and calls with different signatures must go through normal resolution.
+    bool TryMath(MethodReference call, State state, Action<string,string> trap)
+    {
+        if (call.HasThis || call.DeclaringType.FullName != "System.Math" ||
+            call.DeclaringType.Scope is not AssemblyNameReference assembly ||
+            (assembly.Name, System.Convert.ToHexString(assembly.PublicKeyToken ?? [])) is not
+                (("System.Runtime", "B03F5F7F11D50A3A") or ("mscorlib", "B77A5C561934E089") or
+                 ("System.Private.CoreLib", "7CEC85D7BEA7798E") or ("netstandard", "CC7B13FFCD2DDD51")))
+            return false;
+
+        int arity = call.Name switch { "Abs" => 1, "Min" or "Max" => 2, "Clamp" => 3, _ => 0 };
+        var type = call.ReturnType.MetadataType;
+        if (arity == 0 || call.Parameters.Count != arity ||
+            type is not (MetadataType.Int32 or MetadataType.Int64) ||
+            call.Parameters.Any(p => p.ParameterType.MetadataType != type)) return false;
+        int width = type.StackWidth();
+        bool integer = formula.Integer;
+        if (integer && width != 32) throw new Unsupported("Int64 in integer model");
+        string Pop()
+        {
+            var value = state.Pop();
+            if (!integer && formula.Width(value) != width) throw new Unsupported("Invalid Math operand");
+            return value;
+        }
+        string less = integer ? "<" : "bvslt";
+        string Select(string x, string y, string yes, string no) => $"(ite ({less} {x} {y}) {yes} {no})";
+        string result;
+        if (arity == 1)
+        {
+            string x = Pop();
+            string min = integer ? "(- 2147483648)" : $"(_ bv{1UL << (width-1)} {width})";
+            trap($"(= {x} {min})", "OverflowException");
+            result = Select(x, integer ? "0" : $"(_ bv0 {width})",
+                integer ? $"(- {x})" : $"(bvneg {x})", x);
+        }
+        else if (arity == 2)
+        {
+            string b = Pop(), a = Pop();
+            result = call.Name == "Min" ? Select(a,b,a,b) : Select(a,b,b,a);
+        }
+        else
+        {
+            string hi = Pop(), lo = Pop(), x = Pop();
+            trap($"({less} {hi} {lo})", "ArgumentException");
+            result = Select(x,lo,lo,Select(hi,x,hi,x));
+        }
+        state.Stack.Add(formula.Bind(result, width:width));
+        return true;
+    }
+
     void Step(Instruction i, State s)
     {
         Code op = i.OpCode.Code;
@@ -306,6 +357,8 @@ internal sealed partial class Interpreter(MethodDefinition method, Formula formu
             }
             case Code.Call when i.Operand is MethodDefinition callee && formula.Induction?.Includes(callee) == true:
                 RecursiveCall(s, callee, where, formula.Induction);
+                break;
+            case Code.Call when TryMath((MethodReference)i.Operand, s, Trap):
                 break;
             case Code.Callvirt when formula.Extended:
             case Code.Call when formula.Extended:

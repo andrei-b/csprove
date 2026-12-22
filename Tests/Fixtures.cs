@@ -27,6 +27,20 @@ public static class Fixtures
     public static int Call(int x) => Math.Abs(x);
 
     [Ensures("result == 0")]
+    public static int UnsupportedMath(int x) => Math.Sign(x);
+
+    [Ensures("true")]
+    public static int InvalidLimits(int x, int lo, int hi) => Math.Clamp(x, lo, hi);
+
+    [Ensures("result >= lo && result <= hi")]
+    [Requires("lo <= hi")]
+    public static int NestedLimits(int x, int lo, int hi) => Math.Min(hi, Math.Max(lo, x));
+
+    [Requires("x != long.MinValue")]
+    [Ensures("result >= 0 && result <= 100")]
+    public static long LongLimits(long x) => Math.Clamp(Math.Abs(x), 0L, 100L);
+
+    [Ensures("result == 0")]
     public static int Loop(int n)
     {
         while (n > 0) n--;
