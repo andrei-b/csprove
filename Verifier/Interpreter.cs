@@ -304,6 +304,9 @@ internal sealed partial class Interpreter(MethodDefinition method, Formula formu
                 if (write == null) Push(read);
                 break;
             }
+            case Code.Call when i.Operand is MethodDefinition callee && formula.Induction?.Includes(callee) == true:
+                RecursiveCall(s, callee, where, formula.Induction);
+                break;
             case Code.Callvirt when formula.Extended:
             case Code.Call when formula.Extended:
                 CollectionCall(s,(MethodReference)i.Operand,where,Trap);
@@ -355,8 +358,10 @@ internal sealed partial class Interpreter(MethodDefinition method, Formula formu
                 Trap($"(< {array}len 0)", "NullReferenceException");
                 if (index == null)
                 {
-                    if (s.Pc?.OpCode.Code != Code.Conv_I4) throw new Unsupported("Expected int array length");
-                    s.Pc = s.Pc.Next;
+                    // Roslyn can test the native length directly against zero.
+                    if (s.Pc?.OpCode.Code == Code.Conv_I4) s.Pc = s.Pc.Next;
+                    else if (s.Pc?.OpCode.Code is not (Code.Brfalse or Code.Brfalse_S or Code.Brtrue or Code.Brtrue_S))
+                        throw new Unsupported("Expected int array length");
                     Push($"{array}len");
                 }
                 else

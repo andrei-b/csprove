@@ -94,7 +94,16 @@ try:
     before = witness["Inputs"]["a"]["Prefix"]
     assert before[0] != before[1]
     assert witness["CollectionsAtCheck"]["a"]["Prefix"] == [before[1],before[1]]
-    print("MCP passed collection effects and snapshots")
+    method = "RecursionBugs.GoodLeft"
+    assert call("verify_method", method)[0]["Status"] == "PROVED"
+    assert call("get_contract", method)[0]["Decreases"] == "n"
+    assert len(call("get_dependencies", method)[0]["RecursiveGroup"]) == 2
+    assert call("get_invariants", method)[0]["Decreases"] == "n"
+    obligations = call("get_obligations", method)[0]["Obligations"]
+    rank = next(i for i, text in enumerate(obligations, 1) if "strict decrease" in text)
+    assert call("get_obligation", method, id=rank)["solver"] == "unsat"
+    assert call("verify_method", "RecursionBugs.PairLeft")[0]["Status"] == "UNKNOWN"
+    print("MCP passed collection snapshots and recursive proof inspection")
 finally:
     p.stdin.close()
     p.wait(timeout=5)

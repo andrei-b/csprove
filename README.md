@@ -2,13 +2,13 @@
 
 A C# contract verifier inspired by Rattle.
 
-## MiniRattle 1.2
+## MiniRattle 1.3
 
 See [the Windows demo, SQLite and MCP guide](Agent.md) for the new features.
 
 A small C# experiment in verifying contracts on compiled .NET methods. Mono.Cecil reads the CIL from a DLL. The verifier symbolically follows branches and checks annotated loops by induction and asks Z3 whether any allowed input violates the contract or raises a modeled exception. It never invokes the target methods. The separate test program calls known fixtures to replay counterexamples.
 
-## Install CSProve 1.2
+## Install CSProve 1.3
 
 Install the .NET 8 SDK and put the Z3 executable on PATH. Download the csprove-packages artifact from a successful [verification run](https://github.com/andrei-b/csprove/actions/workflows/verify.yml) and extract its three NuGet packages into a directory named feed. Alternatively, generate the packages from a checkout with Python 3 and the following commands.
 
@@ -32,17 +32,17 @@ The local feed is then artifacts/packages. For a new consumer project, save this
 
 Install the command in a dedicated directory and add the contract attributes and C# analyzer to the project. Replace MyProject with your project name.
 
-    dotnet tool install CSProve.Tool --version 1.2.0 --tool-path ./tools-local --configfile NuGet.Config
+    dotnet tool install CSProve.Tool --version 1.3.0 --tool-path ./tools-local --configfile NuGet.Config
     ./tools-local/csprove --version
     ./tools-local/csprove --help
-    dotnet add MyProject.csproj package CSProve.Contracts --version 1.2.0
+    dotnet add MyProject.csproj package CSProve.Contracts --version 1.3.0
     dotnet build MyProject.csproj -c Release
     ./tools-local/csprove bin/Release/net8.0/MyProject.dll
     ./tools-local/csprove bin/Release/net8.0/MyProject.dll --json
 
 For programmatic verification, add CSProve.Verification from the same feed. Keep NuGet.org enabled for Mono.Cecil 0.11.6 or provide that dependency in your offline feed.
 
-    dotnet add MyProject.csproj package CSProve.Verification --version 1.2.0
+    dotnet add MyProject.csproj package CSProve.Verification --version 1.3.0
 
 ## Search for a concrete counterexample
 
@@ -131,6 +131,45 @@ CSP001 through CSP003 are warnings configurable in .editorconfig. CSP100 through
     python3 Tests/test_build.py
     python3 Tests/test_agent.py
     python3 Tests/test_repair.py
+
+## Recursive contracts and termination
+
+On Windows, run Recursion.cmd after building Release to see seven proofs and three intentional failures.
+
+Use a method-level Decreases attribute for recursion. Contract.Decreases inside a loop still controls that loop independently. The following example proves the result for every admissible n without unrolling recursive calls.
+
+    using MiniRattle;
+
+    public static class Example
+    {
+        [Requires("n >= 0")]
+        [Decreases("n")]
+        [Ensures("result == n")]
+        public static int Count(int n) => n == 0 ? 0 : 1 + Count(n - 1);
+    }
+
+The verifier checks that the entry measure is defined and nonnegative. At a recursive call it checks the callee's preconditions and proves that the new measure is defined, nonnegative and strictly smaller than the original entry measure. Only then can it use the callee's postconditions as an induction hypothesis. Base paths have to establish the same postconditions directly. A failed decrease check refutes the proposed termination argument. The method might still terminate under a different measure.
+
+[Recursion.cs](Advanced/Recursion.cs) includes seven examples.
+
+| Methods | Induction argument |
+| --- | --- |
+| Factorial | n decreases to zero. The domain ends at 12 to fit Int32. |
+| PrefixMaximum | Remove the last element from a nonempty prefix and compare it with the smaller maximum. |
+| FindFirst | Advance start, decreasing the length of the unsearched suffix. |
+| RangeMaximum | Split a nonempty interval at its midpoint and prove that both child intervals are shorter. |
+| SplitCount | Check two recursive calls with different argument expressions. |
+| FloorHalf and CeilHalf | Use simultaneous induction on the two mutually recursive definitions. |
+
+Selecting one method still checks its whole recursive group. A failure anywhere in the group blocks successful verdicts and proof reuse for the group. JSON reports include Decreases, RecursiveGroup, Dependencies and the numbered Obligations. A violation depending on a hypothetical recursive result is UNKNOWN. A concrete bad base case or nondecreasing call can be FAILED.
+
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Advanced/bin/Release/net8.0/Advanced.dll --method Recursion.RangeMaximum --json
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Advanced/bin/Release/net8.0/Advanced.dll --method Recursion.FloorHalf
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Tests/bin/Release/net8.0/Tests.dll --method RecursionBugs.Stuck
+
+The last command intentionally fails. See [RecursionFixtures.cs](Tests/RecursionFixtures.cs) for circular hypotheses, invalid ranks, bad base cases and incomplete groups.
+
+**Scope.** Direct recursion supports pure static methods returning int with int and read-only int[] arguments. Mutual recursion supports same-module static int methods with scalar int arguments and declared scalar contracts. One integer measure per method is required. Structural induction covers array prefixes, suffixes and intervals. Linked heap structures, recursive mutation, lexicographic ranks and recursive bounded replay are outside this model. Mathematical termination assumes sufficient stack space. It does not certify CLR stack capacity.
 
 ## Mutable arrays and collections
 
@@ -420,7 +459,7 @@ Exit codes are 0 when all selected methods are proved, 1 for counterexamples and
 
 ## Scope and trust
 
-This prototype assumes ordinary, valid, compiler-generated CIL from trusted projects. It handles static, non-generic integer and Boolean methods, arguments and locals, constants, comparisons, selected bitwise operations and forward branches. The exact opcode list is in Verifier/Interpreter.cs. Unmodeled external, recursive or unverified calls, static fields, unsupported collection operations, unsupported loop shapes, switch instructions, exception handlers, unsupported heap effects and other unsupported instructions lead to UNKNOWN, even when a path may be infeasible. Compiler optimization can change the emitted opcodes.
+This prototype assumes ordinary, valid, compiler-generated CIL from trusted projects. It handles static, non-generic integer and Boolean methods, arguments and locals, constants, comparisons, selected bitwise operations and forward branches. The exact opcode list is in Verifier/Interpreter.cs. Unmodeled external calls, unsupported recursion or unverified calls, static fields, unsupported collection operations, unsupported loop shapes, switch instructions, exception handlers, unsupported heap effects and other unsupported instructions lead to UNKNOWN, even when a path may be infeasible. Compiler optimization can change the emitted opcodes.
 
 The verifier reasons from method entry. It assumes type initialization succeeded and ignores external failures such as process termination. No proof covers callers, source-to-CIL translation, the CLR, JIT, machine code or the verifier itself. The implementation trusts Mono.Cecil, the symbolic interpreter, the contract parser and Z3. It produces solver verdicts without independently checked proof certificates. Use this as a learning tool.
 

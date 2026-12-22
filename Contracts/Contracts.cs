@@ -31,3 +31,10 @@ public sealed class ModifiesAttribute(params string[] fields) : Attribute
 {
     public string[] Fields { get; } = fields;
 }
+
+/// <summary>Nonnegative integer measure that must strictly decrease on every recursive call.</summary>
+[AttributeUsage(AttributeTargets.Method, Inherited = false)]
+public sealed class DecreasesAttribute(string measure) : Attribute
+{
+    public string Measure { get; } = measure;
+}

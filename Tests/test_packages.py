@@ -9,7 +9,7 @@ from xml.sax.saxutils import quoteattr
 
 root = Path(__file__).resolve().parents[1]
 feed = root / "artifacts/packages"
-version = "1.2.0"
+version = "1.3.0"
 
 with tempfile.TemporaryDirectory(prefix="csprove packages ") as folder:
     work = Path(folder)
@@ -58,10 +58,13 @@ public static class Consumer
     [Ensures("contains(map, key) && map[key] == value")]
     public static void Set(System.Collections.Generic.Dictionary<int,int> map, int key, int value)
         => map[key] = value;
+    [Requires("n >= 0"), Decreases("n"), Ensures("result == n")]
+    public static int Count(int n) => n == 0 ? 0 : 1 + Count(n - 1);
     public static int Main()
     {
         var proof = ContractVerifier.Verify(typeof(Consumer).Assembly.Location);
-        return proof.Methods.Count == 4 && proof.ExitCode == 2 &&
+        return proof.Methods.Count == 5 && proof.ExitCode == 2 &&
+            proof.Methods.Single(m => m.Method == "Consumer.Count").Verdict == Verdict.Proved &&
             proof.Methods.Single(m => m.Method == "Consumer.Set").Verdict == Verdict.Proved &&
             proof.Methods.Single(m => m.Method == "Consumer.Good").Verdict == Verdict.Proved &&
             proof.Methods.Single(m => m.Method == "Consumer.Bug").Verdict == Verdict.Failed &&

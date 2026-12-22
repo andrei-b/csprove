@@ -21,6 +21,14 @@ for (int length = 0; length <= 5; length++)
             return;
         }
         if (length > 0) Check(Partitions.FirstMaximum(a) == Array.IndexOf(a, a.Max()));
+        for (int start = 0; start <= length; start++)
+        {
+            foreach (int key in values)
+                Check(Recursion.FindFirst(a, start, key) == Array.IndexOf(a, key, start));
+            if (start > 0) Check(Recursion.PrefixMaximum(a, start) == a.Take(start).Max());
+            for (int end = start+1; end <= length; end++)
+                Check(Recursion.RangeMaximum(a,start,end) == a[start..end].Max());
+        }
         var copy = a.ToArray();
         Collections.Fill(copy, int.MinValue);
         Check(copy.All(x => x == int.MinValue));
@@ -56,6 +64,19 @@ foreach (int value in values)
     Collections.Put(map, ~key, ~value, key);
     Check(map[~key] == ~value && map[key] == value);
     Check(Collections.Take(map, key) == value && !map.ContainsKey(key) && map[~key] == ~value);
+}
+
+int product = 1;
+for (int n = 0; n <= 12; n++)
+{
+    if (n > 0) product *= n;
+    Check(Recursion.Factorial(n) == product);
+}
+for (int n = 0; n <= 1000; n++)
+{
+    Check(Recursion.FloorHalf(n) == n/2);
+    Check(Recursion.CeilHalf(n) == (n+1)/2);
+    Check(Recursion.SplitCount(n) == n);
 }
 
 int[] balances = [0, 1, 2, int.MaxValue - 1, int.MaxValue];

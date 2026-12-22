@@ -21,6 +21,8 @@ public sealed record Report(string Method, string Status, string Detail,
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SmtQuery { get; init; }
     public LoopContract[] Loops { get; init; } = [];
+    public string? Decreases { get; init; }
+    public string[] RecursiveGroup { get; init; } = [];
     public string[] Obligations { get; init; } = [];
     public string Signature { get; init; } = "";
     public string[] Dependencies { get; init; } = [];
@@ -37,6 +39,7 @@ public sealed record Report(string Method, string Status, string Detail,
 
 internal static partial class Checker
 {
+    const string Decreases = "MiniRattle.DecreasesAttribute";
     const string Requires = "MiniRattle.RequiresAttribute";
     const string Modifies = "MiniRattle.ModifiesAttribute";
     const string Ensures = "MiniRattle.EnsuresAttribute";
@@ -58,11 +61,12 @@ internal static partial class Checker
         int? obligation = null, MethodDefinition? targetMethod = null, Proposal? proposal = null)
     {
         var registry = module.GetTypes().SelectMany(t => t.Methods)
-            .Where(m => m.CustomAttributes.Any(a => a.AttributeType.FullName is Requires or Ensures or Modifies)
+            .Where(m => m.CustomAttributes.Any(a => a.AttributeType.FullName is Requires or Ensures or Modifies or Decreases)
                 || (!m.IsStatic && (m.IsConstructor || m.IsPublic) &&
                     m.DeclaringType.CustomAttributes.Any(a => a.AttributeType.FullName == "MiniRattle.InvariantAttribute")))
             .ToHashSet();
         if (targetMethod != null) registry.Add(targetMethod);
+        var groups = RecursiveGroups(registry);
         var done = new Dictionary<MethodDefinition, Report>();
         var active = new HashSet<MethodDefinition>();
         static string Name(MethodDefinition m) => $"{m.DeclaringType.FullName}.{m.Name}";
@@ -70,6 +74,23 @@ internal static partial class Checker
         Report Visit(MethodDefinition m)
         {
             if (done.TryGetValue(m, out var cached)) return cached;
+            if (!groups.TryGetValue(m, out var group))
+                return done[m] = CheckOne(m, []);
+
+            // A local proof assumes the contracts of smaller calls in this component.
+            // Publish no such proof until every member has discharged its obligations.
+            var pending = group.ToDictionary(member => member, member => CheckOne(member, group));
+            var failed = pending.Values.FirstOrDefault(r => r.Status != "PROVED");
+            foreach (var (member, local) in pending)
+                done[member] = failed != null && local.Status == "PROVED"
+                    ? local with { Status = "UNKNOWN", Detail = $"Recursive dependency {failed.Method} is {failed.Status}",
+                        Reused = false, ProofKey = null }
+                    : local;
+            return done[m];
+        }
+
+        Report CheckOne(MethodDefinition m, MethodDefinition[] group)
+        {
             if (active.Count >= 64) throw new Unsupported("Call depth limit");
             if (!active.Add(m)) throw new Unsupported($"Recursive call to {Name(m)}");
             var dependencies = new SortedSet<string>(StringComparer.Ordinal);
@@ -86,6 +107,7 @@ internal static partial class Checker
             string name = Name(m);
             var attributes = m.CustomAttributes;
             string[] pre = [], post = [];
+            string? measure = null;
             List<Loop> loops = [];
             var f = new Formula();
             Report report;
@@ -112,6 +134,21 @@ internal static partial class Checker
                     if (proposal.Guard != null) pre = [.. pre, proposal.Guard];
                     post = [proposal.Predicate];
                 }
+                var ranks = Read(Decreases);
+                if (ranks.Length > 1) throw new BadContract("Expected one Decreases measure");
+                measure = ranks.SingleOrDefault();
+                if (group.Length > 0)
+                {
+                    if (measure == null) throw new Unsupported("Recursive calls require a Decreases measure");
+                    if (objects || m.ReturnType.MetadataType != MetadataType.Int32 ||
+                        m.Parameters.Any(p => p.ParameterType.MetadataType != MetadataType.Int32 &&
+                            Formula.Kind(p.ParameterType) != CollectionKind.Array) ||
+                        attributes.Any(a => a.AttributeType.FullName == Modifies))
+                        throw new Unsupported("Recursion requires a pure static int method with int or read-only int[] arguments");
+                    if (group.Length > 1 && (collections || group.Contains(targetMethod)))
+                        throw new Unsupported("Mutual recursion requires scalar methods and declared contracts");
+                }
+                else if (measure != null) throw new BadContract("Decreases requires a recursive method");
                 if (post.Length == 0 && !objects) throw new BadContract("Missing Ensures");
                 loops = ControlFlowGraph.Discover(m);
                 var specs = pre.Concat(post).Concat(loops.SelectMany(l => l.Contract.Invariants)).ToArray();
@@ -130,6 +167,12 @@ internal static partial class Checker
                     foreach (var p in m.Parameters) f.Input(names[p.Name], f.Arrays.Contains(names[p.Name]) ? MetadataType.Array : p.ParameterType.MetadataType);
                     var env = integer ? f.EntryTerms(names) : m.Environment(names);
                     foreach (string spec in pre) f.Assume(Specification.Parse(spec, env, integer));
+                    if (group.Length > 0)
+                    {
+                        if (group.Length > 1 && extended)
+                            throw new Unsupported("Mutual recursion requires scalar contracts");
+                        f.Induction = new Induction(m, group, measure!, pre, post, env, f, dependencies);
+                    }
                     new Interpreter(m, f, names, post, Resolve, loops).Run();
                     return f.Solve(name, m, names, trustedProofs);
                 }
@@ -147,7 +190,7 @@ internal static partial class Checker
                     report = f.Solve(name,m,names,trustedProofs);
                 }
                 else if (extended) report = Check(true);
-                else if (loops.Any(l => l.Contract.Invariants.Any(i => i.Contains('*'))) &&
+                else if (group.Length == 0 && loops.Any(l => l.Contract.Invariants.Any(i => i.Contains('*'))) &&
                     m.ReturnType.MetadataType == MetadataType.Int32 &&
                     m.Parameters.All(p => p.ParameterType.MetadataType == MetadataType.Int32) &&
                     m.Body.Variables.All(v => v.VariableType.MetadataType is MetadataType.Int32 or MetadataType.Boolean))
@@ -160,7 +203,7 @@ internal static partial class Checker
             catch (Unsupported e) { report = new(name, "UNKNOWN", e.Message); }
             catch (BadContract e) { report = new(name, "INVALID", e.Message); }
             active.Remove(m);
-            return done[m] = report with
+            return report with
             {
                 SourceLocation = report.Status == "PROVED" ? null : BuildDiagnostics.Location(m, report.Detail),
                 Modifies = f.Heap?.Modifies ?? f.CollectionFrame,
@@ -170,6 +213,8 @@ internal static partial class Checker
                 Bounds = f.Bounds,
                 SmtQuery = f.Query(obligation),
                 Loops = loops.Select(l => l.Contract).ToArray(),
+                Decreases = measure,
+                RecursiveGroup = group.Select(x => x.FullName).ToArray(),
                 Obligations = f.Checks.Select(c => c.Message).ToArray(),
                 ParameterTypes = m.Parameters.Select(p => p.ParameterType.FullName).ToArray(),
                 ReturnType = m.ReturnType.FullName,

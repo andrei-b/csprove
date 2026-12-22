@@ -1,4 +1,15 @@
-﻿# MiniRattle 1.2 on Windows
+﻿# MiniRattle 1.3 on Windows
+
+## Recursive proofs
+
+After a Release build, inspect the two-method induction proof with these commands.
+
+    .\Agent.cmd verify_method Recursion.FloorHalf --assembly Advanced\bin\Release\net8.0\Advanced.dll
+    .\Agent.cmd get_invariants Recursion.FloorHalf --assembly Advanced\bin\Release\net8.0\Advanced.dll
+    .\Agent.cmd get_dependencies Recursion.FloorHalf --assembly Advanced\bin\Release\net8.0\Advanced.dll
+    .\Agent.cmd get_obligations Recursion.FloorHalf --assembly Advanced\bin\Release\net8.0\Advanced.dll
+
+Decreases is the method's entry measure. RecursiveGroup lists the full signatures checked together. Dependencies lists direct calls including self calls. Use get_obligation with the one-based index of a strict decrease check to inspect the SMT query. A single discharged obligation does not establish a group proof. Check the overall status.
 
 ## Collection contracts
 
@@ -107,7 +118,7 @@ list_counterexamples takes no arguments and lists stored witnesses for the confi
 
 ## Proof boundaries
 
-For interprocedural summaries, only direct calls to verified static integer and Boolean methods in the same module are supported. Each call checks its preconditions on the current path and introduces a fresh result constrained by all postconditions. A possible violation downstream of a call is UNKNOWN because an incomplete contract can allow impossible results. Its witness is hypothetical. Unverified dependencies, recursion and call depth beyond 64 also block proof.
+For interprocedural summaries, only direct calls to verified static integer and Boolean methods in the same module are supported. Each call checks its preconditions on the current path and introduces a fresh result constrained by all postconditions. A possible violation downstream of a call is UNKNOWN because an incomplete contract can allow impossible results. Its witness is hypothetical. Unverified dependencies, unranked recursion and dependency depth beyond 64 also block proof.
 
 The local contracts.sqlite database contains verification reports keyed by assembly and portable PDB digests, tool binaries and signature. Query the contracts, dependencies and counterexamples views for details. Each scan still reads the assembly and regenerates symbolic obligations. Only successful solver decisions are reused, keyed by solver input and checks. A caller can reuse a proof only after its dependencies pass. Failed or inconclusive checks run again. Database lookups reject outdated builds.
 

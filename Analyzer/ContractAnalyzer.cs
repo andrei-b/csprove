@@ -35,7 +35,7 @@ public sealed class ContractAnalyzer : DiagnosticAnalyzer
         {
             var kind = attribute.AttributeClass?.ToDisplayString();
             if (kind is not ("MiniRattle.RequiresAttribute" or "MiniRattle.EnsuresAttribute"
-                or "MiniRattle.InvariantAttribute" or "MiniRattle.ModifiesAttribute")) continue;
+                or "MiniRattle.InvariantAttribute" or "MiniRattle.DecreasesAttribute" or "MiniRattle.ModifiesAttribute")) continue;
             var location = attribute.ApplicationSyntaxReference?.GetSyntax(context.CancellationToken).GetLocation();
             if (location == null) continue;
             if (kind == "MiniRattle.ModifiesAttribute") { modifies = true; continue; }

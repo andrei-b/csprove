@@ -43,7 +43,7 @@ TOOLS = {
     "suggest_repair": "Try local expression repairs. Prove the original contract and preserve previously valid results. Preview only.",
     "check_repair": "Test a replacement C# expression against the contract and prior behavior. Never edits source.",
     "get_contract": "Read the current build's contract and verification status.",
-    "get_invariants": "Read class invariants, loop predicates and termination measures.",
+    "get_invariants": "Read class invariants, loop predicates and recursive or loop termination measures.",
     "get_effects": "Read the write frame, class invariants and recorded field checks.",
     "get_control_flow": "Read basic blocks and loop contracts using CIL offsets.",
     "get_obligation": "Recheck one 1-based obligation ID and return its SMT-LIB query and solver result.",
@@ -255,11 +255,11 @@ class Index:
              (build_id(self.target), engine(), method, method)).fetchall()
         if not rows:
             raise ValueError("No current report. Run verify_method or verify_changes.")
-        fields = {"get_contract":["Parameters","ParameterTypes","ReturnType","Requires","Ensures","Modifies","ClassInvariants"],
-                  "get_invariants":["Loops","ClassInvariants"],
+        fields = {"get_contract":["Parameters","ParameterTypes","ReturnType","Requires","Ensures","Modifies","ClassInvariants","Decreases","RecursiveGroup"],
+                  "get_invariants":["Loops","ClassInvariants","Decreases","RecursiveGroup"],
                   "get_effects":["Modifies","ClassInvariants","Obligations"], "get_obligations":["Obligations","WitnessId"],
                   "get_control_flow":["Blocks","Loops"],
-                  "get_dependencies":["Dependencies"], "get_counterexample":["ParameterTypes","ReturnType","Inputs","Result","LoopHead","Bounds","WitnessId","State","CollectionsAtCheck"]}[tool]
+                  "get_dependencies":["Dependencies","RecursiveGroup"], "get_counterexample":["ParameterTypes","ReturnType","Inputs","Result","LoopHead","Bounds","WitnessId","State","CollectionsAtCheck"]}[tool]
         return [{k:r[k] for k in ["Signature","Status","Detail"]+fields}
                 for r in map(lambda row: json.loads(row[0]), rows)]
 
@@ -293,7 +293,7 @@ def serve(index):
             if action == "initialize":
                 v = p.get("protocolVersion")
                 reply["result"] = dict(protocolVersion=v if v in versions else versions[0],
-                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"1.2.0"})
+                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"1.3.0"})
             elif action == "ping":
                 reply["result"] = {}
             elif action == "tools/list":

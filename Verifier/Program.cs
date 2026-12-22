@@ -151,6 +151,8 @@ try
     else foreach (var r in reports)
     {
         Console.WriteLine($"{r.Status,-8} {r.Method}  {r.Detail}");
+        if (r.Decreases != null)
+            Console.WriteLine($"         decreases {r.Decreases}  (group size {r.RecursiveGroup.Length})");
         if (r.Bounds is {} b) Console.WriteLine($"         {b.Parameter}[{b.Index}] with length {b.Length}");
         if (r.CollectionsAtCheck != null)
             Console.WriteLine($"         at check {JsonSerializer.Serialize(r.CollectionsAtCheck)}");
