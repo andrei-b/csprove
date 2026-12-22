@@ -1,7 +1,6 @@
 import json, subprocess, pathlib, sys
 root = pathlib.Path(__file__).resolve().parents[1]
-cfg = json.loads((root / "qwen-mcp.json").read_text())["mcpServers"]["minirattle"]
-p = subprocess.Popen([cfg["command"],*cfg["args"]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+p = subprocess.Popen([sys.executable, "-I", str(root / "agent.py"), "serve", "--database", ":memory:"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
 def request(action, **params):
     p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=1,method=action,params=params))+"\n")
     p.stdin.flush()

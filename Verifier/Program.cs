@@ -3,18 +3,19 @@ using System.Text.Json;
 
 if (args.Length == 0 || args.Contains("--help"))
 {
-    Console.WriteLine("Usage: Verifier assembly.dll [--method Namespace.Type.Method] [--json] [--obligation N] [--infer | --candidate EXPR]");
+    Console.WriteLine("Usage: Verifier assembly.dll [--method Namespace.Type.Method] [--json | --msbuild] [--obligation N] [--infer | --candidate EXPR]");
     Console.WriteLine("Repair: --method Type.Name --sources DIR (--diagnose | --repair [--replacement EXPR] [--apply])");
     return args.Length == 0 ? 2 : 0;
 }
 string? method = null;
 int? obligation = null;
-bool json = false, reuse = false, infer = false;
+bool msbuild = false, json = false, reuse = false, infer = false;
 string? candidate = null, sources = null, replacement = null;
 bool diagnose = false, repair = false, apply = false;
 for (int i = 1; i < args.Length; i++)
 {
-    if (args[i] == "--json") json = true;
+    if (args[i] == "--msbuild") msbuild = true;
+    else if (args[i] == "--json") json = true;
     else if (args[i] == "--repair") repair = true;
     else if (args[i] == "--diagnose") diagnose = true;
     else if (args[i] == "--apply") apply = true;
@@ -31,8 +32,16 @@ for (int i = 1; i < args.Length; i++)
     else if (args[i] == "--trusted-proof-keys") reuse = true;
     else { Console.Error.WriteLine($"Invalid option: {args[i]}"); return 2; }
 }
+void ToolError(string message)
+{
+    if (msbuild) Console.WriteLine($"CSProve: error CSP100: {message.ReplaceLineEndings(" ")}");
+    else Console.Error.WriteLine(message);
+}
+
 try
 {
+    if (msbuild && (json || repair || diagnose || apply || sources != null || replacement != null || infer || reuse || candidate != null))
+        throw new ArgumentException("--msbuild supports only --method.");
     if (repair || diagnose || apply || sources != null || replacement != null)
     {
         if (diagnose == repair || method == null || sources == null || infer || reuse || obligation != null ||
@@ -90,7 +99,8 @@ try
         return inference.Candidates.Single().Status switch { "PROVED" => 0, "FAILED" => 1, _ => 2 };
     }
     var reports = Checker.Verify(args[0], method, reuse ? JsonSerializer.Deserialize<HashSet<string>>(Console.ReadLine()!) : null, obligation);
-    if (json) Console.WriteLine(JsonSerializer.Serialize(reports, new JsonSerializerOptions { WriteIndented = true }));
+    if (msbuild) BuildDiagnostics.Write(args[0], reports);
+    else if (json) Console.WriteLine(JsonSerializer.Serialize(reports, new JsonSerializerOptions { WriteIndented = true }));
     else foreach (var r in reports)
     {
         Console.WriteLine($"{r.Status,-8} {r.Method}  {r.Detail}");
@@ -112,13 +122,13 @@ try
                 (r.ReturnValue is {} n ? $" -> result={n}" : r.Detail.Contains("Exception") ? " -> throws" : ""));
         }
     }
-    if (reports.Count == 0) { Console.Error.WriteLine("No matching annotated methods"); return 2; }
+    if (reports.Count == 0) { if (!msbuild) Console.Error.WriteLine("No matching annotated methods"); return 2; }
     if (reports.Any(r => r.Status is "UNKNOWN" or "INVALID")) return 2;
     return reports.Any(r => r.Status == "FAILED") ? 1 : 0;
 }
 catch (System.ComponentModel.Win32Exception e)
 {
-    Console.Error.WriteLine($"Cannot launch Z3. Check PATH. {e.Message}");
+    ToolError($"Cannot launch Z3. Check PATH. {e.Message}");
     return 2;
 }
-catch (Exception e) { Console.Error.WriteLine($"Verification error: {e.Message}"); return 2; }
+catch (Exception e) { ToolError($"Verification error: {e.Message}"); return 2; }

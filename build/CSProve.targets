@@ -1,0 +1,20 @@
+<Project>
+  <PropertyGroup>
+    <CSProveRoot>$(MSBuildThisFileDirectory)../</CSProveRoot>
+    <CSProveVerifierPath Condition="'$(CSProveVerifierPath)' == ''">$(CSProveRoot)Verifier/bin/$(Configuration)/net8.0/Verifier.dll</CSProveVerifierPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(CSProveRoot)Analyzer/CSProve.Analyzers.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Target Name="CSProveVerify" AfterTargets="Build"
+          Condition="'$(CSProveVerifyOnBuild)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(IsCrossTargetingBuild)' != 'true'">
+    <Error Condition="!Exists('$(CSProveVerifierPath)')" Code="CSP100" Text="Build the Verifier project first or set CSProveVerifierPath." />
+    <Error Condition="'$(CSProveMethod)' != '' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(CSProveMethod)', '^[a-zA-Z0-9_./]+$'))"
+           Code="CSP100" Text="CSProveMethod must be a qualified method name." />
+    <PropertyGroup>
+      <_CSProveFilter Condition="'$(CSProveMethod)' != ''">--method &quot;$(CSProveMethod)&quot;</_CSProveFilter>
+    </PropertyGroup>
+    <Exec Command="dotnet &quot;$(CSProveVerifierPath)&quot; &quot;$(TargetPath)&quot; --msbuild $(_CSProveFilter)" />
+  </Target>
+</Project>

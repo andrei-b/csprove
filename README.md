@@ -2,11 +2,51 @@
 
 A C# contract verifier inspired by Rattle.
 
-## MiniRattle 0.8
+## MiniRattle 0.9
 
 See [the Windows demo, SQLite and MCP guide](Agent.md) for the new features.
 
 A small C# experiment in verifying contracts on compiled .NET methods. Mono.Cecil reads the CIL from a DLL. The verifier symbolically follows branches and checks annotated loops by induction and asks Z3 whether any allowed input violates the contract or raises a modeled exception. It never invokes the target methods. The separate test program calls known fixtures to replay counterexamples.
+
+## Visual Studio and continuous verification
+
+Open MiniRattle.sln in Visual Studio 2022 17.8 or later with the .NET 8 SDK. Build the solution once. Samples imports [CSProve.targets](build/CSProve.targets), which adds a Roslyn analyzer to the project. Try changing a parameter name inside an Ensures string and check the Error List. Undo the edit after trying it.
+
+The analyzer runs during editing and compilation. It checks attribute strings without invoking Z3. It catches common mistakes, including empty expressions, mismatched brackets, unknown names and missing postconditions on static scalar methods. The compiled verifier handles full expression semantics, loop markers, field access, call dependencies and proofs.
+
+To run proofs on build, put z3 and dotnet on PATH before launching Visual Studio. Build Verifier in the same configuration first. From the repository root, try these two builds.
+
+    dotnet build Samples/Samples.csproj -c Release -p:CSProveVerifyOnBuild=true -p:CSProveMethod=Examples.Clamp
+    dotnet build Samples/Samples.csproj -c Release -p:CSProveVerifyOnBuild=true -p:CSProveMethod=Everyday.BrokenShipping
+
+The first succeeds. The second reports CSP101 with subtotal 5000. Omit CSProveMethod to require every annotated method to prove. This is opt-in because Samples contains 15 intentional failures. To enable it in another .NET 8 project, reference Contracts, adjust the relative paths below and add the following inside Project. Use CSProveVerifierPath to select a separately built Verifier.dll if needed.
+
+    <ItemGroup>
+      <ProjectReference Include="../Contracts/Contracts.csproj" />
+    </ItemGroup>
+    <PropertyGroup>
+      <CSProveVerifyOnBuild>true</CSProveVerifyOnBuild>
+    </PropertyGroup>
+    <Import Project="../build/CSProve.targets" />
+
+| Code | Meaning |
+| --- | --- |
+| CSP001 | Malformed contract tokens, delimiters or size |
+| CSP002 | Unknown name in a contract |
+| CSP003 | Missing Ensures |
+| CSP100 | Tool error or no matching methods |
+| CSP101 | Failed proof with available witness data |
+| CSP102 | Invalid contract |
+| CSP103 | Inconclusive or unsupported verification |
+
+CSP001 through CSP003 are warnings configurable in .editorconfig. CSP100 through CSP103 fail proof builds. The CLI accepts --msbuild with an optional --method filter. With matching symbols, diagnostics point to the nearest visible sequence point at or before the failing IL instruction, or the first visible point when the offset is unavailable. Without symbols they identify the assembly. Optimized code can map several checks to one line.
+
+[GitHub Actions](.github/workflows/verify.yml) runs on pushes, pull requests and manual dispatch. It uses .NET 8 and Z3, checks expected verdicts in Debug and Release, exercises CLI exit codes and runs the compiler, MCP and repair tests. To reproduce locally on Linux, run these from the repository root with Python 3, .NET 8 and Z3 installed.
+
+    bash check.sh
+    python3 Tests/test_build.py
+    python3 Tests/test_agent.py
+    python3 Tests/test_repair.py
 
 ## Bug detection and repair
 
@@ -177,7 +217,7 @@ Floating-point values, decimal, native-sized integers, enums, strings and mutabl
 
 ## Run it
 
-Install the .NET 8 SDK and a Z3 command-line executable on PATH. On Ubuntu with the .NET 8 SDK already installed, try `sudo apt install z3`. An alternative in a Python virtual environment is `pip install z3-solver==4.12.2.0`. Run `z3 --version` to check availability. The first restore downloads Mono.Cecil 0.11.6 from NuGet.
+Install the .NET 8 SDK and a Z3 command-line executable on PATH. On Ubuntu with the .NET 8 SDK already installed, try `sudo apt install z3`. An alternative in a Python virtual environment is `pip install z3-solver==4.12.2.0`. Run `z3 --version` to check availability. The first restore downloads Mono.Cecil 0.11.6, Microsoft.CodeAnalysis.CSharp 4.8.0 and their dependencies from NuGet.
 
 From the extracted MiniRattle directory on Linux or macOS run
 
@@ -253,7 +293,7 @@ This prototype assumes ordinary, valid, compiler-generated CIL from trusted proj
 
 The verifier reasons from method entry. It assumes type initialization succeeded and ignores external failures such as process termination. No proof covers callers, source-to-CIL translation, the CLR, JIT, machine code or the verifier itself. The implementation trusts Mono.Cecil, the symbolic interpreter, the contract parser and Z3. It produces solver verdicts without independently checked proof certificates. Use this as a learning tool.
 
-For predictable resource use, each method has a 4096-step exploration cap, 512 obligations, a 5-second timeout per solver check and a 20-second solver process watchdog. Contracts have length, token count and arithmetic width limits. An interrupted solver process can cause a tool error. No incomplete verification counts as success.
+For predictable resource use, each method has a 4096-step exploration cap, 512 obligations, a 10-second timeout per solver check and a 20-second solver process watchdog. Contracts have length, token count and arithmetic width limits. An interrupted solver process can cause a tool error. No incomplete verification counts as success.
 
 ## Source map
 

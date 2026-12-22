@@ -25,7 +25,7 @@ internal sealed class Formula
     internal string? Query(int? id)
     {
         if (id is not int n || !Submitted || n < 1 || n > Checks.Count) return null;
-        return $"(set-option :timeout 5000)\n(set-logic {Logic})\n{script}(assert {Checks[n-1].Failure})\n(check-sat)\n";
+        return $"(set-option :timeout {Solver.TimeoutMs})\n(set-logic {Logic})\n{script}(assert {Checks[n-1].Failure})\n(check-sat)\n";
     }
 
     internal bool Extended { get; set; }
@@ -142,6 +142,7 @@ internal sealed class Formula
 // One Z3 subprocess per method, with a per-query timeout and a wall-clock cap.
 internal sealed class Solver : IDisposable
 {
+    internal const int TimeoutMs = 10000;
     readonly Process process;
     readonly Timer watchdog;
     internal Solver(string logic)
@@ -151,7 +152,7 @@ internal sealed class Solver : IDisposable
             RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false
         }) ?? throw new InvalidOperationException("Could not start z3");
         watchdog = new Timer(_ => Stop(), null, 20000, Timeout.Infinite);
-        Write("(set-option :timeout 5000)\n(set-option :produce-models true)\n" + $"(set-logic {logic})");
+        Write($"(set-option :timeout {Solver.TimeoutMs})\n(set-option :produce-models true)\n" + $"(set-logic {logic})");
     }
 
     internal void Write(string command) => process.StandardInput.WriteLine(command);

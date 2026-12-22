@@ -1,4 +1,4 @@
-﻿# MiniRattle 0.8 on Windows
+﻿# MiniRattle 0.9 on Windows
 
 Double-click Calls.cmd. Max3 calls Max twice. BrokenMagnitude omits the check that excludes the smallest signed integer before calling Abs. Compare it with Magnitude in Samples/Calls.cs.
 
@@ -23,7 +23,7 @@ The last command checks the method and dependencies from scratch. Use the full S
 
 Install Python 3.10+ and build the Release configuration first. Copy qwen-mcp.example.json to qwen-mcp.json and enter the absolute paths to Python and agent.py. The local qwen-mcp.json contains the local mcpServers entry for a stdio client. Merge the minirattle entry into the client's existing mcpServers object. Keep other servers intact. Update the absolute paths if moving the folder. To select another DLL, append "--assembly" and its absolute path as two more args. The client cannot change that path through a tool call.
 
-Run verify_changes without arguments after compiling. The other tools in the local workflow above take a single string argument named method. Read Status before using any summary. get_dependencies lists direct targets encountered before verification stopped. A filtered check stores only the requested reports. Run a full scan to index all callees. Tests/test_agent.py exercises the sample configuration with a local stdio client.
+Run verify_changes without arguments after compiling. The other tools in the local workflow above take a single string argument named method. Read Status before using any summary. get_dependencies lists direct targets encountered before verification stopped. A filtered check stores only the requested reports. Run a full scan to index all callees. Tests/test_agent.py starts a local stdio client with a separate in-memory database and does not require qwen-mcp.json.
 
 ## AI-assisted repair
 

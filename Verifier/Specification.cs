@@ -62,9 +62,6 @@ internal readonly record struct Term(string Text, int Width = 32)
 // Restricted expression grammar. Only generated symbols and constants reach Z3.
 internal sealed partial class Specification
 {
-    static readonly Regex Token = new(
-        @"\G\s*((?:sbyte|byte|short|ushort|char|int|uint|long|ulong)\.(?:MaxValue|MinValue)|[A-Za-z_][A-Za-z_0-9]*|[0-9]+|==|!=|<=|>=|&&|\|\||\.[A-Za-z_][A-Za-z_0-9]*|[,\[\]()!+*<>-])",
-        RegexOptions.CultureInvariant);
     readonly List<string> tokens = [];
     readonly IReadOnlyDictionary<string,Term> names;
     bool integer, inOld;
@@ -79,7 +76,7 @@ internal sealed partial class Specification
         if (text.Length > 2048) throw new Unsupported("Contract too long");
         for (int i = 0; i < text.Length;)
         {
-            Match match = Token.Match(text, i);
+            Match match = ContractLexer.Token.Match(text, i);
             if (!match.Success) throw new BadContract($"Unexpected token at column {i + 1}");
             tokens.Add(match.Groups[1].Value);
             if (tokens.Count > 256) throw new Unsupported("Too many tokens");

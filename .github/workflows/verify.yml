@@ -1,0 +1,29 @@
+name: Verify contracts
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Select .NET 8 and install Z3
+        run: |
+          dotnet new globaljson --sdk-version 8.0.100 --roll-forward latestFeature
+          python -m pip install z3-solver==4.12.2.0
+      - name: Check proofs and expected counterexamples
+        run: bash check.sh
+      - name: Test compiler and build diagnostics
+        run: python Tests/test_build.py
+      - name: Test MCP and repair
+        run: |
+          python Tests/test_agent.py
+          python Tests/test_repair.py

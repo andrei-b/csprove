@@ -1,3 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup><ProjectReference Include="../Contracts/Contracts.csproj" /></ItemGroup>
+  <Import Project="../build/CSProve.targets" />
 </Project>

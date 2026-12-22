@@ -7,6 +7,7 @@ public sealed record Report(string Method, string Status, string Detail,
     [property: JsonPropertyName("Inputs")] Dictionary<string,object>? Values = null,
     [property: JsonPropertyName("Result")] object? ReturnValue = null)
 {
+    [JsonIgnore] internal string? SourceLocation { get; init; }
     // Compatibility accessors for the original Int32 replay tests.
     [JsonIgnore] public Dictionary<string,int>? Inputs => Values != null && Values.Values.All(v => v is int)
         ? Values.ToDictionary(p => p.Key, p => (int)p.Value) : null;
@@ -158,6 +159,7 @@ public static partial class Checker
             active.Remove(m);
             return done[m] = report with
             {
+                SourceLocation = report.Status == "PROVED" ? null : BuildDiagnostics.Location(m, report.Detail),
                 Modifies = f.Heap?.Modifies ?? [],
                 ClassInvariants = f.Heap?.Invariants ?? [],
                 Blocks = ControlFlowGraph.Blocks(m),
