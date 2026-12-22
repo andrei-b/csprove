@@ -84,6 +84,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
                     }
                     if (s.Stack.Count != 1) throw new Unsupported("Invalid return stack");
                     string value = Store(s.Pop(), method.ReturnType.MetadataType);
+                    formula.Returns?.Add((s.Path,value));
                     // Contracts refer to the entry arguments, even after starg.
                     var env = method.Parameters.ToDictionary(p => p.Name, p => AsTerm(p.ParameterType.MetadataType, inputs[p.Name]));
                     env["result"] = AsTerm(method.ReturnType.MetadataType, value);

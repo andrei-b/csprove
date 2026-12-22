@@ -32,6 +32,7 @@ internal sealed class Formula
     internal readonly HashSet<string> Arrays = [];
     internal bool Integer { get; set; }
     int next;
+    internal List<(string Path,string Value)>? Returns { get; set; }
     internal List<Obligation> Checks { get; } = [];
 
     readonly Dictionary<string,int> widths = new();

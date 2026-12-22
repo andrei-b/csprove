@@ -30,6 +30,9 @@ TOOLS = {
     "infer_contract": "Generate and independently verify suggested postconditions for one method. No source changes.",
     "get_inferred": "Read stored template suggestions for the current build without running the verifier.",
     "check_candidate": "Check a submitted postcondition under the original requirements without changing contracts.",
+    "diagnose_method": "Return a fresh failure witness, original requirements and source expression for one method.",
+    "suggest_repair": "Try local expression repairs. Prove the original contract and preserve previously valid results. Preview only.",
+    "check_repair": "Test a replacement C# expression against the contract and prior behavior. Never edits source.",
     "get_contract": "Read the current build's contract and verification status.",
     "get_invariants": "Read class invariants, loop predicates and termination measures.",
     "get_effects": "Read the write frame, class invariants and recorded field checks.",
@@ -53,8 +56,10 @@ def engine():
                                  Z3, *Z3.parent.glob("libz3.*")]))
 
 class Index:
-    def __init__(self, assembly, database):
+    def __init__(self, assembly, database, sources=None):
         self.target = assembly.resolve(strict=True)
+        self.sources = sources.resolve(strict=True) if sources else (
+            ROOT / "Samples" if self.target == DEFAULT.resolve() else None)
         self.db = sqlite3.connect(database, timeout=15)
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS inference(
@@ -79,14 +84,40 @@ class Index:
               WHERE json_type(report,'$.Inputs')='object';
         """)
 
+    def verifier_env(self):
+        return dict(os.environ, DOTNET_ROOT=str(DOTNET.parent), DOTNET_NOLOGO="1",
+                   DOTNET_CLI_HOME=str(ROOT / "tools/home"), DOTNET_CLI_TELEMETRY_OPTOUT="1",
+                   PATH=str(Z3.parent) + os.pathsep + os.environ.get("PATH",""))
+
+    def repair(self, tool, method, args):
+        if self.sources is None:
+            raise ValueError("Configure --sources for this assembly before requesting repair")
+        expected = {"method","expression"} if tool=="check_repair" else {"method"}
+        if set(args)!=expected or not isinstance(method,str) or not method.strip():
+            raise ValueError("Select one method and only the documented arguments")
+        identity = build_id(self.target), engine()
+        cmd = [DOTNET, BIN / "Verifier.dll", self.target, "--json", "--method", method,
+               "--sources", self.sources, "--diagnose" if tool=="diagnose_method" else "--repair"]
+        if tool=="check_repair":
+            expr=args["expression"]
+            if not isinstance(expr,str) or not expr.strip() or len(expr)>512 or any(ord(c)<32 for c in expr):
+                raise ValueError("Expected one C# expression of up to 512 characters")
+            cmd.extend(["--replacement",expr])
+        # Do not expose source selection, writes, command flags or shell evaluation to MCP clients.
+        proc=subprocess.run(cmd,capture_output=True,text=True,encoding="utf-8",env=self.verifier_env(),
+                            cwd=ROOT,timeout=180)
+        if proc.returncode not in (0,1,2) or not proc.stdout.strip():
+            raise RuntimeError(proc.stderr or "Repair preview failed")
+        if identity != (build_id(self.target),engine()):
+            raise RuntimeError("Build changed during repair. Retry.")
+        return json.loads(proc.stdout)
+
     def verify(self, method=None, fresh=False, obligation=None, infer=False, candidate=None):
         build, version = build_id(self.target), engine()
         proposing = infer or candidate is not None
         keys = [] if fresh or proposing else [x[0] for x in self.db.execute(
             "SELECT DISTINCT proof FROM verification WHERE engine=? AND status='PROVED' AND proof IS NOT NULL", (version,))]
-        env = dict(os.environ, DOTNET_ROOT=str(DOTNET.parent), DOTNET_NOLOGO="1",
-                   DOTNET_CLI_HOME=str(ROOT / "tools/home"), DOTNET_CLI_TELEMETRY_OPTOUT="1",
-                   PATH=str(Z3.parent) + os.pathsep + os.environ.get("PATH",""))
+        env = self.verifier_env()
         cmd = [DOTNET, BIN / "Verifier.dll", self.target, "--json"]
         if infer:
             cmd.append("--infer")
@@ -147,6 +178,8 @@ class Index:
             return [{k:r[k] for k in ("Signature","Status","Detail","WitnessId","Bounds")}
                     for r in (json.loads(row[0]) for row in rows)]
         method = args.get("method")
+        if tool in ("diagnose_method","suggest_repair","check_repair"):
+            return self.repair(tool,method,args)
         if tool == "check_candidate":
             expr = args.get("ensures")
             if (set(args)!={"method","ensures"} or not isinstance(method,str) or not method.strip()
@@ -186,6 +219,8 @@ class Index:
 
 def schema(name):
     fields = {} if name in ("verify_changes","list_counterexamples") else {"method":{"type":"string"}}
+    if name == "check_repair":
+        fields["expression"] = dict(type="string",minLength=1,maxLength=512)
     if name == "check_candidate":
         fields["ensures"] = dict(type="string",minLength=1,maxLength=2048)
     if name == "get_obligation":
@@ -207,7 +242,7 @@ def serve(index):
             if action == "initialize":
                 v = p.get("protocolVersion")
                 reply["result"] = dict(protocolVersion=v if v in versions else versions[0],
-                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"0.7.0"})
+                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"0.8.0"})
             elif action == "ping":
                 reply["result"] = {}
             elif action == "tools/list":
@@ -232,14 +267,18 @@ if __name__ == "__main__":
     parser.add_argument("method", nargs="?")
     parser.add_argument("--id",type=int)
     parser.add_argument("--ensures")
+    parser.add_argument("--sources",type=Path)
+    parser.add_argument("--expression")
     parser.add_argument("--assembly",type=Path,default=DEFAULT)
     parser.add_argument("--database",type=Path,default=ROOT / "contracts.sqlite")
     opts = parser.parse_args()
-    index = Index(opts.assembly,opts.database)
+    index = Index(opts.assembly,opts.database,opts.sources)
     if opts.operation=="serve":
         serve(index)
     else:
         args = {"method":opts.method} if opts.method else {}
+        if opts.expression is not None:
+            args["expression"] = opts.expression
         if opts.ensures is not None:
             args["ensures"] = opts.ensures
         if opts.id is not None:

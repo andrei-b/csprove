@@ -1,4 +1,4 @@
-﻿# MiniRattle 0.7 on Windows
+﻿# MiniRattle 0.8 on Windows
 
 Double-click Calls.cmd. Max3 calls Max twice. BrokenMagnitude omits the check that excludes the smallest signed integer before calling Abs. Compare it with Magnitude in Samples/Calls.cs.
 
@@ -24,6 +24,22 @@ The last command checks the method and dependencies from scratch. Use the full S
 Install Python 3.10+ and build the Release configuration first. Copy qwen-mcp.example.json to qwen-mcp.json and enter the absolute paths to Python and agent.py. The local qwen-mcp.json contains the local mcpServers entry for a stdio client. Merge the minirattle entry into the client's existing mcpServers object. Keep other servers intact. Update the absolute paths if moving the folder. To select another DLL, append "--assembly" and its absolute path as two more args. The client cannot change that path through a tool call.
 
 Run verify_changes without arguments after compiling. The other tools in the local workflow above take a single string argument named method. Read Status before using any summary. get_dependencies lists direct targets encountered before verification stopped. A filtered check stores only the requested reports. Run a full scan to index all callees. Tests/test_agent.py exercises the sample configuration with a local stdio client.
+
+## AI-assisted repair
+
+    .\Agent.cmd diagnose_method Everyday.BrokenShipping
+    .\Agent.cmd suggest_repair Everyday.BrokenShipping
+    .\Agent.cmd check_repair Everyday.BrokenShipping --expression "subtotal < 5000 ? 500 : 0"
+    .\Agent.cmd check_repair Examples.BrokenAbs --expression "0"
+
+The same three tools are available over MCP. The default assembly uses the Samples source folder. For another assembly, configure --assembly and --sources on the server command line. Supply the directory containing the source file. The MCP client cannot choose paths or request an edit.
+
+1. Call diagnose_method with a method name or unique signature. Inspect Original, the contract, failure details, witness, expression, line and source hash. The response includes source text, so connect only clients trusted to see that project.
+2. Call suggest_repair to try local rules or have the agent propose an expression. Submit one proposal at a time to check_repair using method and expression. The expression limit is 512 characters.
+3. Check Status and Trials. A REGRESSION trial gives a witness where a previously correct result would change. Do not weaken the requirements to make the counterexample disappear.
+4. Present a VERIFIED replacement for human review. See README.md for the explicit local application command and rebuild requirements.
+
+Repair tools always start with a fresh verification. They never update the source, trusted cache or verification records. The local generator is deterministic and does not contact a model provider. An external agent can use counterexamples to revise a rejected expression.
 
 ## Discover and test contracts
 

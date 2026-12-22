@@ -4,15 +4,22 @@ using System.Text.Json;
 if (args.Length == 0 || args.Contains("--help"))
 {
     Console.WriteLine("Usage: Verifier assembly.dll [--method Namespace.Type.Method] [--json] [--obligation N] [--infer | --candidate EXPR]");
+    Console.WriteLine("Repair: --method Type.Name --sources DIR (--diagnose | --repair [--replacement EXPR] [--apply])");
     return args.Length == 0 ? 2 : 0;
 }
 string? method = null;
 int? obligation = null;
 bool json = false, reuse = false, infer = false;
-string? candidate = null;
+string? candidate = null, sources = null, replacement = null;
+bool diagnose = false, repair = false, apply = false;
 for (int i = 1; i < args.Length; i++)
 {
     if (args[i] == "--json") json = true;
+    else if (args[i] == "--repair") repair = true;
+    else if (args[i] == "--diagnose") diagnose = true;
+    else if (args[i] == "--apply") apply = true;
+    else if (args[i] == "--sources" && i+1 < args.Length) sources = args[++i];
+    else if (args[i] == "--replacement" && i+1 < args.Length) replacement = args[++i];
     else if (args[i] == "--infer") infer = true;
     else if (args[i] == "--candidate" && i+1 < args.Length) candidate = args[++i];
     else if (args[i] == "--method" && i+1 < args.Length) method = args[++i];
@@ -26,6 +33,26 @@ for (int i = 1; i < args.Length; i++)
 }
 try
 {
+    if (repair || diagnose || apply || sources != null || replacement != null)
+    {
+        if (diagnose == repair || method == null || sources == null || infer || reuse || obligation != null ||
+            candidate != null || (diagnose && (replacement != null || apply)))
+            throw new ArgumentException("Select --diagnose or --repair, --method and --sources.");
+        var r = Checker.Repair(args[0],method,sources,replacement,diagnose,apply);
+        if (json) Console.WriteLine(JsonSerializer.Serialize(r,new JsonSerializerOptions{WriteIndented=true}));
+        else
+        {
+            Console.WriteLine($"{r.Status}  {r.Signature}");
+            Console.WriteLine($"  {r.Diagnosis}");
+            if (r.Original.Values != null) Console.WriteLine($"  Witness {JsonSerializer.Serialize(r.Original.Values)}");
+            if (r.Expression != null) Console.WriteLine($"  {r.File} line {r.Line}  {r.Expression}");
+            foreach (var t in r.Trials ?? [])
+                Console.WriteLine($"  {t.Status}  {t.Expression}  ({t.Detail})");
+            if (r.Backup != null) Console.WriteLine($"  Backup {r.Backup}. Rebuild and rerun tests.");
+            else Console.WriteLine("  Source unchanged.");
+        }
+        return r.Status switch { "DIAGNOSED" or "VERIFIED" or "APPLIED" => 0, "NO_VERIFIED_REPAIR" => 1, _ => 2 };
+    }
     if (infer || candidate != null)
     {
         if (method == null || reuse || obligation != null || (infer && candidate != null))

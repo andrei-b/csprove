@@ -15,7 +15,7 @@ def call(name,method=None,**args):
 try:
     assert request("initialize",protocolVersion="2025-06-18")["protocolVersion"]=="2025-06-18"
     p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-    assert len(request("tools/list")["tools"])==14
+    assert len(request("tools/list")["tools"])==17
     first=call("verify_changes")
     second=call("verify_changes")
     assert second["reused"]==second["proved"]==39 and len(second["issues"])==15,second
@@ -50,6 +50,17 @@ try:
     assert weaker["DeclaredStatus"]=="FAILED" and weaker["Candidates"][0]["Status"]=="PROVED"
     assert call("get_contract","Examples.BrokenAbs")==existing
     assert request("tools/call",name="check_candidate",arguments={"method":"Discovery.Larger","ensures":""})["isError"]
+    diagnostic=call("diagnose_method","Everyday.BrokenShipping")
+    assert diagnostic["Original"]["Inputs"]=={"subtotal":5000}
+    assert diagnostic["Status"]=="DIAGNOSED" and diagnostic["File"]=="Everyday.cs"
+    repair=call("suggest_repair","Everyday.BrokenShipping")
+    assert repair["Status"]=="VERIFIED" and repair["Replacement"]=="subtotal >= 5000 ? 0 : 500"
+    checked=call("check_repair","Everyday.BrokenShipping",expression="subtotal < 5000 ? 500 : 0")
+    assert checked["Status"]=="VERIFIED" and checked["Backup"] is None
+    regression=call("check_repair","Examples.BrokenAbs",expression="0")
+    assert regression["Trials"][0]["Status"]=="REGRESSION" and regression["Replacement"] is None
+    assert call("get_contract","Everyday.BrokenShipping")[0]["Status"]=="FAILED"
+    assert request("tools/call",name="suggest_repair",arguments={"method":"Everyday.BrokenShipping","apply":True})["isError"]
     typed = call("get_contract","Typed.CanMove")[0]
     assert typed["ParameterTypes"]==["System.Boolean","System.Boolean","System.Byte"]
     assert typed["ReturnType"]=="System.Boolean"
@@ -57,7 +68,7 @@ try:
     assert isinstance(call("get_counterexample","Typed.BrokenToggle")[0]["Result"],bool)
     assert not call("verify_method","Calls.Max3")[0]["Reused"]
     assert request("tools/call",name="get_contract",arguments={"method":"Absent"})["isError"]
-    print("MCP passed: all fourteen tools, 39 reused proofs, 15 expected failures")
+    print("MCP passed: all seventeen tools, 39 reused proofs, 15 expected failures")
 finally:
     p.stdin.close()
     p.wait(timeout=5)

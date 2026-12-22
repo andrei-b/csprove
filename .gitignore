@@ -63,3 +63,7 @@ tools/
 __pycache__/
 
 /qwen-mcp.json
+
+# Source backups created by explicit repair application
+*.cs.*.bak
+*.cs.*.tmp

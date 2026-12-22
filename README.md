@@ -2,11 +2,43 @@
 
 A C# contract verifier inspired by Rattle.
 
-## MiniRattle 0.7
+## MiniRattle 0.8
 
 See [the Windows demo, SQLite and MCP guide](Agent.md) for the new features.
 
 A small C# experiment in verifying contracts on compiled .NET methods. Mono.Cecil reads the CIL from a DLL. The verifier symbolically follows branches and checks annotated loops by induction and asks Z3 whether any allowed input violates the contract or raises a modeled exception. It never invokes the target methods. The separate test program calls known fixtures to replay counterexamples.
+
+## Bug detection and repair
+
+Build with MiniRattle.cmd --build and run Repair.cmd on Windows. The demo previews four fixes and shows two rejection cases. It leaves the intentionally broken examples intact. On other platforms, build the Release configuration and use the verifier directly.
+
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Samples/bin/Release/net8.0/Samples.dll --sources Samples --method Everyday.BrokenShipping --diagnose
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Samples/bin/Release/net8.0/Samples.dll --sources Samples --method Everyday.BrokenShipping --repair
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Samples/bin/Release/net8.0/Samples.dll --sources Samples --method Examples.BrokenAbs --repair --replacement "0" --json
+
+The shipping example charges 500 cents for an order of exactly 5000 cents. Z3 identifies that input. The local generator tries replacing the strict threshold comparison with an inclusive one. The verifier checks the compiled replacement against the original requirements and checks that every previously correct input retains its result. Returning zero for BrokenAbs satisfies its weak nonnegative postcondition, but fails the second check.
+
+| Result | Meaning |
+| --- | --- |
+| DIAGNOSED | A fresh verification found a concrete failure and matched its source. |
+| VERIFIED | A replacement passed both checks in a preview build. No file changed. |
+| NO_VERIFIED_REPAIR | No tested candidate passed. This does not prove that repair is impossible. |
+| NOT_APPLICABLE or UNSUPPORTED | No concrete failure or outside the supported repair subset. |
+| APPLIED | Explicit local application succeeded. Rebuild before further verification. |
+
+Inspect Trials for a rejected expression, compiler diagnostic, remaining failure or regression witness. The CLI returns 0 for a successful diagnosis, verified preview or applied change, 1 for an exhausted search and 2 for other cases.
+
+### Applying a reviewed expression
+
+Only the local verifier CLI can apply a change. On your own project, run the preview with --repair --replacement "expression" and add --apply to the same command after review. The verifier repeats the checks, verifies the source checksum, changes only the expression and leaves a uniquely named .bak file beside the source. It never writes to the DLL. Rebuild the actual project and run the complete verification and test suites. Keep sample methods unchanged if you want to run the regression tests that expect them to fail.
+
+### Scope of the repair proof
+
+The initial repair model covers failing, static, expression-bodied scalar methods without calls or loops. Use a matching portable PDB with SHA-256 checksums, UTF-8 source, and the directory containing the source file. The automatic search tries up to twelve local edits, including threshold, negation, widening, rounding, saturation and endpoint fixes. Submitted replacements must be single scalar expressions over parameters. No calls, assignments, directives or additional declarations are accepted.
+
+Roslyn from the .NET SDK compiles the containing file in memory using C# 12 Release defaults, framework references, the target DLL and MiniRattle.Contracts.dll. The tool does not run the proposed code, project build scripts, analyzers or generators. Project-specific settings such as overflow defaults, additional references or generated source can affect a real build. A preview proves properties of the proposed method in that compilation. It does not certify the full project. Review behavior on previously failing inputs, especially when a weak contract permits multiple fixes.
+
+Run python Tests/test_repair.py after building Release to test eight repairs, rejected edits, backup integrity, stale source detection and an isolated rebuild. See [the agent guide](Agent.md) for using an external AI agent to propose replacements.
 
 ## Automatic contract inference
 
@@ -230,6 +262,7 @@ For predictable resource use, each method has a 4096-step exploration cap, 512 o
 | Contracts/Contracts.cs | Attribute definitions |
 | Verifier/Verification.cs | Assembly discovery, contracts and reports |
 | Verifier/Specification.cs | Typed expression parser and exact arithmetic |
+| Verifier/Repair.cs | Source matching, expression repair, compilation and behavior preservation |
 | Verifier/ContractInference.cs | Generate and independently verify proposed contracts |
 | Verifier/SymbolicHeap.cs | Reference identities, field updates, write permissions and state witnesses |
 | Verifier/ControlFlowGraph.cs | Basic blocks, edges and annotated loops |

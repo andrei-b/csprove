@@ -23,6 +23,9 @@ expect_exit() {
     fi
 }
 expect_exit 0 "$samples" --method Examples.Clamp
+expect_exit 0 "$samples" --sources Samples --method Everyday.BrokenShipping --repair
+expect_exit 1 "$samples" --sources Samples --method Examples.BrokenAbs --repair --replacement "0"
+expect_exit 2 "$samples" --sources Samples --method Examples.Max --repair
 expect_exit 0 "$samples" --method Discovery.Clamp --infer
 expect_exit 0 "$samples" --method Discovery.Larger --candidate "result >= a"
 expect_exit 1 "$samples" --method Discovery.Larger --candidate "result == a"
