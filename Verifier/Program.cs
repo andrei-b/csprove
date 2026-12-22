@@ -1,9 +1,14 @@
 using MiniRattle.Verification;
 using System.Text.Json;
 
+if (args is ["--version"])
+{
+    Console.WriteLine($"csprove {typeof(Program).Assembly.GetName().Version!.ToString(3)}");
+    return 0;
+}
 if (args.Length == 0 || args.Contains("--help"))
 {
-    Console.WriteLine("Usage: Verifier assembly.dll [--method Namespace.Type.Method] [--json | --msbuild] [--obligation N] [--infer | --candidate EXPR]");
+    Console.WriteLine("Usage: csprove assembly.dll [--method Namespace.Type.Method] [--json | --msbuild] [--obligation N] [--infer | --candidate EXPR]");
     Console.WriteLine("Repair: --method Type.Name --sources DIR (--diagnose | --repair [--replacement EXPR] [--apply])");
     return args.Length == 0 ? 2 : 0;
 }

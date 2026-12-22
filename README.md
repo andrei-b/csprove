@@ -2,15 +2,51 @@
 
 A C# contract verifier inspired by Rattle.
 
-## MiniRattle 0.9
+## MiniRattle 1.0
 
 See [the Windows demo, SQLite and MCP guide](Agent.md) for the new features.
 
 A small C# experiment in verifying contracts on compiled .NET methods. Mono.Cecil reads the CIL from a DLL. The verifier symbolically follows branches and checks annotated loops by induction and asks Z3 whether any allowed input violates the contract or raises a modeled exception. It never invokes the target methods. The separate test program calls known fixtures to replay counterexamples.
 
+## Install CSProve 1.0
+
+Install the .NET 8 SDK and put the Z3 executable on PATH. Download the csprove-packages artifact from a successful [verification run](https://github.com/andrei-b/csprove/actions/workflows/verify.yml) and extract its three NuGet packages into a directory named feed. Alternatively, generate the packages from a checkout with Python 3 and the following commands.
+
+    dotnet build MiniRattle.sln -c Release
+    python build/pack.py
+    python Tests/test_packages.py
+
+The local feed is then artifacts/packages. For a new consumer project, save this NuGet.Config beside its project file and replace ./feed with the package directory. If you have existing sources, merge the settings with your configuration. The mapping selects the local feed for CSProve packages.
+
+    <configuration>
+      <packageSources>
+        <clear />
+        <add key="csprove" value="./feed" />
+        <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+      </packageSources>
+      <packageSourceMapping>
+        <packageSource key="csprove"><package pattern="CSProve.*" /></packageSource>
+        <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+      </packageSourceMapping>
+    </configuration>
+
+Install the command in a dedicated directory and add the contract attributes and C# analyzer to the project. Replace MyProject with your project name.
+
+    dotnet tool install CSProve.Tool --version 1.0.0 --tool-path ./tools-local --configfile NuGet.Config
+    ./tools-local/csprove --version
+    ./tools-local/csprove --help
+    dotnet add MyProject.csproj package CSProve.Contracts --version 1.0.0
+    dotnet build MyProject.csproj -c Release
+    ./tools-local/csprove bin/Release/net8.0/MyProject.dll
+    ./tools-local/csprove bin/Release/net8.0/MyProject.dll --json
+
+For programmatic verification, add CSProve.Verification from the same feed. Keep NuGet.org enabled for Mono.Cecil 0.11.6 or provide that dependency in your offline feed.
+
+    dotnet add MyProject.csproj package CSProve.Verification --version 1.0.0
+
 ## .NET verification API
 
-Reference Verification/CSProve.Verification.csproj from a .NET 8 project and install Z3 on PATH. The public entry point checks compiled IL without executing target methods. It always starts a fresh verification.
+Use the package or reference Verification/CSProve.Verification.csproj from a .NET 8 project and install Z3 on PATH. The public entry point checks compiled IL without executing target methods. It always starts a fresh verification.
 
     using CSProve;
 
@@ -108,7 +144,7 @@ Only the local verifier CLI can apply a change. On your own project, run the pre
 
 The initial repair model covers failing, static, expression-bodied scalar methods without calls or loops. Use a matching portable PDB with SHA-256 checksums, UTF-8 source, and the directory containing the source file. The automatic search tries up to twelve local edits, including threshold, negation, widening, rounding, saturation and endpoint fixes. Submitted replacements must be single scalar expressions over parameters. No calls, assignments, directives or additional declarations are accepted.
 
-Roslyn from the .NET SDK compiles the containing file in memory using C# 12 Release defaults, framework references, the target DLL and MiniRattle.Contracts.dll. The tool does not run the proposed code, project build scripts, analyzers or generators. Project-specific settings such as overflow defaults, additional references or generated source can affect a real build. A preview proves properties of the proposed method in that compilation. It does not certify the full project. Review behavior on previously failing inputs, especially when a weak contract permits multiple fixes.
+Roslyn from the .NET SDK compiles the containing file in memory using C# 12 Release defaults, framework references, the target DLL, MiniRattle.Contracts.dll and the optional referenced CSProve.Verification.dll. The tool does not run the proposed code, project build scripts, analyzers or generators. Project-specific settings such as overflow defaults, additional references or generated source can affect a real build. A preview proves properties of the proposed method in that compilation. It does not certify the full project. Review behavior on previously failing inputs, especially when a weak contract permits multiple fixes.
 
 Run python Tests/test_repair.py after building Release to test eight repairs, rejected edits, backup integrity, stale source detection and an isolated rebuild. See [the agent guide](Agent.md) for using an external AI agent to propose replacements.
 

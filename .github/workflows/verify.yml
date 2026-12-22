@@ -27,3 +27,12 @@ jobs:
         run: |
           python Tests/test_agent.py
           python Tests/test_repair.py
+      - name: Pack and test the NuGet distribution
+        run: |
+          python build/pack.py
+          python Tests/test_packages.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: csprove-packages
+          path: artifacts/packages/*.nupkg
+          if-no-files-found: error

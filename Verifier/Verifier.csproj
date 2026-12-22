@@ -1,5 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackageId>CSProve.Tool</PackageId>
+    <Description>Verify compiled .NET contracts, infer postconditions and preview repairs with Z3.</Description>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>csprove</ToolCommandName>
+  </PropertyGroup>
   <ItemGroup>
     <!-- Use the compiler shipped with the SDK. No analyzer or project evaluation is needed. -->
     <Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.dll" />

@@ -1,4 +1,4 @@
-﻿# MiniRattle 0.9 on Windows
+﻿# MiniRattle 1.0 on Windows
 
 Double-click Calls.cmd. Max3 calls Max twice. BrokenMagnitude omits the check that excludes the smallest signed integer before calling Abs. Compare it with Magnitude in Samples/Calls.cs.
 
