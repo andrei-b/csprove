@@ -14,7 +14,17 @@ def call(name,method=None,**args):
 try:
     assert request("initialize",protocolVersion="2025-06-18")["protocolVersion"]=="2025-06-18"
     p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-    assert len(request("tools/list")["tools"])==17
+    assert len(request("tools/list")["tools"])==23
+    method = "Everyday.BrokenShipping"
+    found = call("find_counterexample", method)
+    assert found["Inputs"] == {"subtotal":5000}
+    assert call("minimize_counterexample", method, inputs=found["Inputs"])["Expected"] == 0
+    assert "Assert.Equal(0," in call("generate_regression_test", method)["RegressionTest"]
+    assert call("get_execution_trace", method)["Trace"][-1]["Values"]["result"] == 500
+    assert "requires 0" in call("explain_failure", method)["Explanation"]
+    assert call("replay_counterexample", method, inputs={"subtotal":4999})["Status"] == "NOT_FOUND"
+    assert request("tools/call",name="replay_counterexample",arguments={"method":method})["isError"]
+    assert request("tools/call",name="find_counterexample",arguments={"method":method,"bound":99})["isError"]
     first=call("verify_changes")
     second=call("verify_changes")
     assert second["reused"]==second["proved"]==39 and len(second["issues"])==15,second
@@ -67,7 +77,7 @@ try:
     assert isinstance(call("get_counterexample","Typed.BrokenToggle")[0]["Result"],bool)
     assert not call("verify_method","Calls.Max3")[0]["Reused"]
     assert request("tools/call",name="get_contract",arguments={"method":"Absent"})["isError"]
-    print("MCP passed: all seventeen tools, 39 reused proofs, 15 expected failures")
+    print("MCP passed: all 23 tools, 39 reused proofs, 15 expected failures")
 finally:
     p.stdin.close()
     p.wait(timeout=5)

@@ -9,7 +9,7 @@ from xml.sax.saxutils import quoteattr
 
 root = Path(__file__).resolve().parents[1]
 feed = root / "artifacts/packages"
-version = "1.0.0"
+version = "1.1.0"
 
 with tempfile.TemporaryDirectory(prefix="csprove packages ") as folder:
     work = Path(folder)
@@ -71,6 +71,9 @@ public static class Consumer
     assert "PROVED" in run(cli, assembly, "--method", "Consumer.Good")
     failure = json.loads(run(cli, assembly, "--method", "Consumer.Bug", "--json", expected=1))[0]
     assert failure["Status"] == "FAILED" and failure["Inputs"]["n"] != 0, failure
+    witness = json.loads(run(cli, assembly, "--method", "Consumer.Bug", "--find", "--minimize", "--json", expected=1))
+    assert witness["Expected"] == witness["Inputs"]["n"] and witness["Result"] == 0
+    assert "Assert.Equal(" in run(cli, assembly, "--method", "Consumer.Bug", "--find", "--xunit", expected=1)
     assert "CSP102" in run(cli, assembly, "--msbuild", "--method", "Consumer.Invalid", expected=2)
     assert "VERIFIED" in run(cli, assembly, "--method", "Consumer.Bug", "--sources", work,
                              "--repair", "--replacement", "n")

@@ -24,7 +24,16 @@ DOTNET = executable("dotnet")
 Z3 = executable("z3")
 BIN = ROOT / "Verifier/bin/Release/net8.0"
 DEFAULT = ROOT / "Samples/bin/Release/net8.0/Samples.dll"
+WITNESS_TOOLS = {
+    "find_counterexample": "Search bounded paths for a concrete contract violation or exception.",
+    "minimize_counterexample": "Prefer short arrays and small values for a failure. Optionally supply original inputs.",
+    "generate_regression_test": "Return xUnit source for a reproducible failure without writing files.",
+    "get_execution_trace": "Trace loop headers and the failing return or exception from entry.",
+    "explain_failure": "Explain a bounded witness and any uniquely determined expected return.",
+    "replay_counterexample": "Recheck supplied inputs under the CIL model without executing the assembly.",
+}
 TOOLS = {
+    **WITNESS_TOOLS,
     "verify_changes": "Scan the configured assembly. Reuse unchanged proofs and summarize outcomes.",
     "verify_method": "Check a method and its dependencies from scratch and return its report.",
     "infer_contract": "Generate and independently verify suggested postconditions for one method. No source changes.",
@@ -167,9 +176,46 @@ class Index:
                     proved=sum(r["Status"]=="PROVED" for r in reports),
                     issues={r["Signature"]:r["Status"] for r in reports if r["Status"]!="PROVED"})
 
+    def counterexample(self, tool, args):
+        method = args.get("method")
+        bound = args.get("bound", 3)
+        if (set(args) - {"method","bound","inputs"} or not isinstance(method,str) or not method.strip()
+                or type(bound) is not int or not 0 <= bound <= 5):
+            raise ValueError("Expected method and optional integer bound 0..5")
+        cmd = [DOTNET, BIN / "Verifier.dll", self.target, "--find", "--json",
+               "--method", method, "--bound", str(bound)]
+        if "inputs" in args:
+            inputs = args["inputs"]
+            if not isinstance(inputs,dict) or len(json.dumps(inputs)) > 4096:
+                raise ValueError("Expected a small object of named inputs")
+            cmd.extend(["--replay", json.dumps(inputs)])
+        elif tool == "replay_counterexample":
+            raise ValueError("Supply the original named inputs")
+        if tool == "minimize_counterexample" or ("inputs" not in args and tool != "find_counterexample"):
+            cmd.append("--minimize")
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              env=self.verifier_env(), timeout=35)
+        if not proc.stdout or proc.returncode not in (0,1,2):
+            raise ValueError(proc.stderr or "Counterexample search failed")
+        result = json.loads(proc.stdout)
+        if tool == "explain_failure" and result["Status"] == "FOUND":
+            detail = result["Detail"]
+            if result["Result"] is None:
+                result["Explanation"] = f"The modeled execution raises {detail}."
+            else:
+                message = f"Returning {result['Result']} violates {detail}."
+                if result["Expected"] is not None:
+                    message += f" The contract requires {result['Expected']} for these inputs."
+                result["Explanation"] = message
+        if tool == "generate_regression_test" and result["Status"] == "FOUND" and not result["RegressionTest"]:
+            raise ValueError("No accessible regression test for this witness")
+        return result
+
     def call(self, tool, args):
         if tool not in TOOLS or not isinstance(args, dict):
             raise ValueError("Invalid tool or arguments")
+        if tool in WITNESS_TOOLS:
+            return self.counterexample(tool, args)
         if tool == "verify_changes" and not args:
             return self.verify()
         if tool == "list_counterexamples" and not args:
@@ -219,6 +265,11 @@ class Index:
 
 def schema(name):
     fields = {} if name in ("verify_changes","list_counterexamples") else {"method":{"type":"string"}}
+    if name in WITNESS_TOOLS:
+        fields["bound"] = dict(type="integer",minimum=0,maximum=5)
+        fields["inputs"] = dict(type="object", maxProperties=8)
+        return dict(type="object",properties=fields,additionalProperties=False,
+                    required=["method","inputs"] if name=="replay_counterexample" else ["method"])
     if name == "check_repair":
         fields["expression"] = dict(type="string",minLength=1,maxLength=512)
     if name == "check_candidate":
@@ -242,7 +293,7 @@ def serve(index):
             if action == "initialize":
                 v = p.get("protocolVersion")
                 reply["result"] = dict(protocolVersion=v if v in versions else versions[0],
-                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"1.0.0"})
+                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"1.1.0"})
             elif action == "ping":
                 reply["result"] = {}
             elif action == "tools/list":
@@ -265,6 +316,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=["serve","fresh",*TOOLS])
     parser.add_argument("method", nargs="?")
+    parser.add_argument("--bound",type=int)
+    parser.add_argument("--inputs",type=json.loads)
     parser.add_argument("--id",type=int)
     parser.add_argument("--ensures")
     parser.add_argument("--sources",type=Path)
@@ -277,6 +330,10 @@ if __name__ == "__main__":
         serve(index)
     else:
         args = {"method":opts.method} if opts.method else {}
+        if opts.bound is not None:
+            args["bound"] = opts.bound
+        if opts.inputs is not None:
+            args["inputs"] = opts.inputs
         if opts.expression is not None:
             args["expression"] = opts.expression
         if opts.ensures is not None:

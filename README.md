@@ -2,13 +2,13 @@
 
 A C# contract verifier inspired by Rattle.
 
-## MiniRattle 1.0
+## MiniRattle 1.1
 
 See [the Windows demo, SQLite and MCP guide](Agent.md) for the new features.
 
 A small C# experiment in verifying contracts on compiled .NET methods. Mono.Cecil reads the CIL from a DLL. The verifier symbolically follows branches and checks annotated loops by induction and asks Z3 whether any allowed input violates the contract or raises a modeled exception. It never invokes the target methods. The separate test program calls known fixtures to replay counterexamples.
 
-## Install CSProve 1.0
+## Install CSProve 1.1
 
 Install the .NET 8 SDK and put the Z3 executable on PATH. Download the csprove-packages artifact from a successful [verification run](https://github.com/andrei-b/csprove/actions/workflows/verify.yml) and extract its three NuGet packages into a directory named feed. Alternatively, generate the packages from a checkout with Python 3 and the following commands.
 
@@ -32,17 +32,46 @@ The local feed is then artifacts/packages. For a new consumer project, save this
 
 Install the command in a dedicated directory and add the contract attributes and C# analyzer to the project. Replace MyProject with your project name.
 
-    dotnet tool install CSProve.Tool --version 1.0.0 --tool-path ./tools-local --configfile NuGet.Config
+    dotnet tool install CSProve.Tool --version 1.1.0 --tool-path ./tools-local --configfile NuGet.Config
     ./tools-local/csprove --version
     ./tools-local/csprove --help
-    dotnet add MyProject.csproj package CSProve.Contracts --version 1.0.0
+    dotnet add MyProject.csproj package CSProve.Contracts --version 1.1.0
     dotnet build MyProject.csproj -c Release
     ./tools-local/csprove bin/Release/net8.0/MyProject.dll
     ./tools-local/csprove bin/Release/net8.0/MyProject.dll --json
 
 For programmatic verification, add CSProve.Verification from the same feed. Keep NuGet.org enabled for Mono.Cecil 0.11.6 or provide that dependency in your offline feed.
 
-    dotnet add MyProject.csproj package CSProve.Verification --version 1.0.0
+    dotnet add MyProject.csproj package CSProve.Verification --version 1.1.0
+
+## Search for a concrete counterexample
+
+A failed loop induction step can describe a hypothetical state. Use --find to unroll the compiled method from entry without assuming the loop invariants. The search uses the modeled IL semantics and does not invoke target code. It leaves the original proof verdict and proof cache unchanged.
+
+After building Release, try these intentional defects in [CounterexampleFixtures.cs](Tests/CounterexampleFixtures.cs).
+
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Tests/bin/Release/net8.0/Tests.dll --method TieBugs.LateMaximum --find --minimize
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Tests/bin/Release/net8.0/Tests.dll --method TieBugs.LateInsertion --find --bound 3 --json
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Tests/bin/Release/net8.0/Tests.dll --method TieBugs.LateMaximum --find --minimize --xunit
+
+LateMaximum selects a later equal value. For [0, 0] the trace shows best changing from 0 to 1 and the method returning 1. Only 0 satisfies every postcondition.
+
+Supply --replay with a single JSON argument containing the input names and values. For example, in Bash use the following command.
+
+    csprove Tests.dll --method TieBugs.LateMaximum --find --replay '{"a":[9,9,9]}'
+
+Add --minimize to look for smaller inputs that violate the same clause at the same IL instruction. The solver greedily prefers short arrays and values near zero. This does not guarantee a global minimum. Every reported witness is rechecked with all arguments fixed. Trace entries show loop headers followed by the return or exception. For actual execution, run generated tests only against code you trust.
+
+--xunit prints C# source for accessible public methods. Add it to an xUnit project referencing the target assembly. A unique legal result produces Assert.Equal. Multiple legal results produce a weaker test excluding the observed bad return. A modeled exception produces a test that requires normal return. No test is emitted for an impossible result contract.
+
+Search supports static int methods with up to eight int or read-only int[] parameters, at most eight elements per array and recognized annotated loops. --bound limits total loop body entries per path from 0 through 5, default 3. Calls, object state and unsupported IL remain outside the model. The normal exploration and solver limits apply. Array paths that exceed Int32 arithmetic range are excluded from concrete search.
+
+| Search status | Exit | Meaning |
+| --- | --- | --- |
+| FOUND | 1 | Replayed violation, including when printing generated test source |
+| NOT_FOUND | 0 | No failure found within these bounds. This cannot establish correctness. |
+| OUT_OF_DOMAIN | 2 | Preconditions or input limits exclude the selection |
+| INVALID or UNKNOWN | 2 | Malformed contract, unsupported operation or incomplete search |
 
 ## .NET verification API
 

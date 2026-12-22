@@ -1,4 +1,19 @@
-﻿# MiniRattle 1.0 on Windows
+﻿# MiniRattle 1.1 on Windows
+
+## Bounded counterexample tools
+
+The six tools below work directly on the configured assembly. Each accepts method and an optional bound from 0 through 5, default 3. Pass inputs as a JSON object of named integers, arrays or null to select a concrete case. For repeatable results, pass the Inputs object from a previous response.
+
+| MCP tool | Purpose |
+| --- | --- |
+| find_counterexample | Search from entry for a return or exception that violates a contract |
+| minimize_counterexample | Prefer shorter arrays and small values while preserving the original failure |
+| replay_counterexample | Recheck a specific case in the symbolic model. Requires inputs. |
+| get_execution_trace | Inspect Trace for successive loop headers and the final event |
+| explain_failure | Read Explanation, including the unique expected return when known |
+| generate_regression_test | Retrieve RegressionTest as xUnit source without writing files |
+
+For example, call find_counterexample with {"method":"Everyday.BrokenShipping"} and replay_counterexample with {"method":"Everyday.BrokenShipping","inputs":{"subtotal":5000}}. For loop examples configure --assembly Tests/bin/Release/net8.0/Tests.dll and use TieBugs.LateMaximum. NOT_FOUND only covers the bounded model. See README.md for search limits and exit codes.
 
 Double-click Calls.cmd. Max3 calls Max twice. BrokenMagnitude omits the check that excludes the smallest signed integer before calling Abs. Compare it with Magnitude in Samples/Calls.cs.
 

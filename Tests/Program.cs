@@ -116,7 +116,7 @@ Expect("FAILED", "Uninitialized..ctor SilentWrite");
 Assert(results["SilentWrite"].Detail.Contains("outside Modifies"), "Default empty frame");
 Assert(results["Uninitialized..ctor"].Detail.Contains("invariant"), "Implicit constructor check");
 Assert(results["WrongIdentity"].ReturnValue is 0u, "Null identity witness");
-Assert(results.Count == 146, "Contract and invariant method discovery");
+Assert(results.Count == 148, "Contract and invariant method discovery");
 var counter = results["BrokenCounter"];
 Assert((ulong)counter.Values!["n"] == ulong.MaxValue && (ulong)counter.ReturnValue! == Typed.BrokenCounter(ulong.MaxValue), "Unsigned 64 replay");
 var inc = results["BrokenIncrement64"];
@@ -238,6 +238,23 @@ Assert(CSProve.ContractVerifier.Verify(file, "Fixtures.Typo").Methods.Single().V
 Assert(CSProve.ContractVerifier.Verify(file, "Fixtures.Loop").Methods.Single().Verdict == CSProve.Verdict.Unknown,
     "Public API unsupported");
 Assert(CSProve.ContractVerifier.Verify(file, "Absent").ExitCode == 2, "Public API empty selection");
+var tie = Checker.Find(file, "TieBugs.LateMaximum", 3, true, null);
+Assert(tie.Status == "FOUND" && tie.Result == 1 && tie.Expected == 0 && tie.Trace!.Count == 3, "Trace tie");
+var duplicate = (int[])tie.Inputs!["a"]!;
+Assert(duplicate.SequenceEqual(new[]{0,0}) && TieBugs.LateMaximum(duplicate) == tie.Result, "Replay tie");
+Assert(tie.RegressionTest!.Contains("Assert.Equal(0,"), "xUnit oracle");
+var repeated = System.Text.Json.JsonSerializer.SerializeToElement(new { a = new[] { 9, 9, 9 } });
+Assert(Checker.Find(file, "TieBugs.LateMaximum", 3, false, repeated).Result == 2, "Fixed replay");
+var shrunk = Checker.Find(file, "TieBugs.LateMaximum", 3, true, repeated);
+Assert(((int[])shrunk.Inputs!["a"]!).SequenceEqual(new[]{0,0}), "Minimize supplied input");
+var emptyArray = System.Text.Json.JsonSerializer.SerializeToElement(new { a = Array.Empty<int>() });
+Assert(Checker.Find(file, "TieBugs.LateMaximum", 3, false, emptyArray).Status == "OUT_OF_DOMAIN", "Reject invalid replay");
+var insertion = Checker.Find(file, "TieBugs.LateInsertion", 3, true, null);
+Assert(insertion.Status == "FOUND" && insertion.Expected == 0 && insertion.Result == 1 &&
+    TieBugs.LateInsertion((int[])insertion.Inputs!["a"]!, (int)insertion.Inputs["key"]!) == 1, "Insertion replay");
+Assert(Checker.Find(file, "TieBugs.LateMaximum", 0, true, null).Status == "NOT_FOUND", "Bound is not a proof");
+Assert(Checker.Find(file, "ArrayTests.PastEnd", 0, true, null).Detail.Contains("IndexOutOfRangeException"), "Exception witness");
+Assert(Checker.Find(sampleFile, "Examples.Max", 3, false, null).Status == "NOT_FOUND", "No spurious failure");
 Console.WriteLine($"PASS: {count} assertions, {results.Count} methods checked");
 
 

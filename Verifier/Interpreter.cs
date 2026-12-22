@@ -14,13 +14,15 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         internal string?[] Locals = locals;
         internal List<string> Stack = [];
         internal Dictionary<string,string> Fields = [];
+        internal int Iterations;
+        internal List<TracePoint> Trace = [];
         internal bool Abstract;
         internal Loop? Active;
         internal Term Rank;
         internal Dictionary<string,HeadValue>? Head;
         internal string Path = "true";
         internal State Fork(Instruction target, string path) =>
-            new(target, [.. Args], [.. Locals]) { Fields = new(Fields), Stack = [.. Stack], Path = path, Abstract = Abstract, Active = Active, Rank = Rank, Head = Head };
+            new(target, [.. Args], [.. Locals]) { Iterations = Iterations, Trace = [.. Trace], Fields = new(Fields), Stack = [.. Stack], Path = path, Abstract = Abstract, Active = Active, Rank = Rank, Head = Head };
 
         internal string Pop()
         {
@@ -60,10 +62,30 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
                 var i = s.Pc ?? throw new Unsupported("Missing return");
                 formula.Head = s.Head;
                 var loop = loops.FirstOrDefault(l => l.Header == i);
-                if (loop != null && AtHeader(s, loop)) break;
+                if (formula.Unroll != null)
+                {
+                    if (loop != null)
+                    {
+                        s.Active = loop;
+                        var localsAtHeader = method.Parameters.Where(p => !p.ParameterType.IsArray)
+                            .ToDictionary(p => p.Name, p => s.Args[p.Index]);
+                        foreach (var (name, slot) in loop.Names)
+                            if (s.Locals[slot] is {} local) localsAtHeader[name] = formula.Bind(local);
+                        s.Trace.Add(new(i.Offset, localsAtHeader));
+                    }
+                    formula.Trace = s.Trace;
+                }
+                else if (loop != null && AtHeader(s, loop)) break;
                 if (s.Active is {} current && i == current.Body)
                 {
                     if (s.Stack.Count != 0) throw new Unsupported("Nonempty loop body stack");
+                    if (formula.Unroll is int limit)
+                    {
+                        // Only the taken guard consumes an iteration. Never assume an invariant here.
+                        if (s.Iterations++ >= limit) break;
+                        s.Pc = current.First;
+                        continue;
+                    }
                     formula.Check(s.Path, Term.Binary("<", s.Rank, Zero).Predicate(),
                         $"IL_{current.Header.Offset:x4} termination: negative measure {current.Contract.Decreases}", null, true);
                     s.Pc = current.First;

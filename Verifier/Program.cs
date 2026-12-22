@@ -9,8 +9,50 @@ if (args is ["--version"])
 if (args.Length == 0 || args.Contains("--help"))
 {
     Console.WriteLine("Usage: csprove assembly.dll [--method Namespace.Type.Method] [--json | --msbuild] [--obligation N] [--infer | --candidate EXPR]");
+    Console.WriteLine("Counterexamples: --method Type.Name --find [--bound 0..5] [--minimize] [--replay JSON] [--xunit | --json]");
     Console.WriteLine("Repair: --method Type.Name --sources DIR (--diagnose | --repair [--replacement EXPR] [--apply])");
     return args.Length == 0 ? 2 : 0;
+}
+if (args.Contains("--find"))
+{
+    try
+    {
+        string? selected = null;
+        bool shrink = false, test = false, machine = false;
+        int bound = 3;
+        JsonElement? inputs = null;
+        for (int i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--find": break;
+                case "--method": selected = args[++i]; break;
+                case "--bound": bound = int.Parse(args[++i]); break;
+                case "--minimize": shrink = true; break;
+                case "--xunit": test = true; break;
+                case "--json": machine = true; break;
+                case "--replay": inputs = JsonSerializer.Deserialize<JsonElement>(args[++i]); break;
+                default: throw new ArgumentException($"Unexpected option {args[i]}");
+            }
+        }
+        if (selected == null || (test && machine)) throw new ArgumentException("Select one --method and one output format");
+        var witness = Checker.Find(args[0], selected, bound, shrink, inputs);
+        if (machine) Console.WriteLine(JsonSerializer.Serialize(witness));
+        else if (test)
+        {
+            if (witness.RegressionTest == null) throw new ArgumentException("No public regression test available: " + witness.Detail);
+            Console.Write(witness.RegressionTest);
+        }
+        else
+        {
+            Console.WriteLine($"{witness.Status} {selected}  {witness.Detail}");
+            if (witness.Inputs != null) Console.WriteLine($"Inputs {JsonSerializer.Serialize(witness.Inputs)}");
+            foreach (var step in witness.Trace ?? []) Console.WriteLine($"{step.Location}  {JsonSerializer.Serialize(step.Values)}");
+            if (witness.Expected != null) Console.WriteLine($"Expected {witness.Expected}");
+        }
+        return witness.Status switch { "FOUND" => 1, "NOT_FOUND" => 0, _ => 2 };
+    }
+    catch (Exception e) { Console.Error.WriteLine($"Counterexample search error: {e.Message}"); return 2; }
 }
 string? method = null;
 int? obligation = null;

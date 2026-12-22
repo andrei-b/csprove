@@ -11,8 +11,14 @@ internal record HeadValue(string Symbol, MetadataType Type);
 internal record Obligation(string Failure, string Message, string? Result, bool Abstract,
     Dictionary<string,HeadValue>? Head);
 
+internal sealed record TracePoint(int Offset, Dictionary<string,string> Symbols);
+
 internal sealed class Formula
 {
+    internal int? Unroll { get; init; }
+    internal List<TracePoint>? Trace;
+    internal Dictionary<string,TracePoint[]> Traces { get; } = [];
+    internal string Script => script.ToString();
     readonly StringBuilder script = new();
     internal SymbolicHeap? Heap { get; set; }
     readonly List<Dictionary<string,string>> snapshots = [];
@@ -76,6 +82,7 @@ internal sealed class Formula
         if (Checks.Count >= 512) throw new Unsupported("Too many proof obligations");
         if (Heap != null) snapshots.Add(new(Heap.Current));
         Checks.Add(new(Bind($"(and {path} {failure})", true), message, result, abstractPath, Head));
+        if (Trace != null) Traces[Checks[^1].Failure] = Trace.ToArray();
     }
 
     internal Report Solve(string method, MethodDefinition m, Dictionary<string,string> parameters, IReadOnlySet<string>? trustedProofs)
