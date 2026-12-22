@@ -1,4 +1,14 @@
-﻿# MiniRattle 1.1 on Windows
+﻿# MiniRattle 1.2 on Windows
+
+## Collection contracts
+
+Run the following commands after a Release build to inspect a faulty swap.
+
+    .\Agent.cmd verify_method CollectionBugs.LostValue --assembly Tests\bin\Release\net8.0\Tests.dll
+    .\Agent.cmd get_effects CollectionBugs.LostValue --assembly Tests\bin\Release\net8.0\Tests.dll
+    .\Agent.cmd get_counterexample CollectionBugs.LostValue --assembly Tests\bin\Release\net8.0\Tests.dll
+
+Modifies lists the writable parameter. Compare Inputs with CollectionsAtCheck to see the changed elements. Sequence prefixes follow enumeration order. Dictionary SampledKeys covers scalar input keys and zero. A null value means absent and Truncated indicates that other keys are unspecified. Reports with LoopHead can refer to an induction state that is unreachable from the displayed inputs.
 
 ## Bounded counterexample tools
 
@@ -93,7 +103,7 @@ For an object counterexample, compare State.Entry with State.AtCheck. In Meter.A
 
 The corresponding MCP tools accept the same names. get_control_flow returns basic blocks with inclusive instruction offsets and successor offsets. get_obligations preserves execution order. Count from 1 to select a check. get_obligation accepts a method name or unique signature and an integer id. It regenerates and solves that failure query, returning its SMT-LIB text, description, solver result and method status. A single unsat check excludes that particular failure under the assumptions. Always consult the overall method status. A sat result in an inductive proof may describe an unreachable state.
 
-list_counterexamples takes no arguments and lists stored witnesses for the configured build. get_counterexample includes WitnessId for the modeled violation. Bounds gives the parameter, index and length for a failed element read. The array model includes Length and up to 16 initial values in Prefix. Truncated marks incomplete arrays. Null arrays appear as JSON null. The display cap does not restrict verification.
+list_counterexamples takes no arguments and lists stored witnesses for the configured build. get_counterexample includes WitnessId for the modeled violation. Bounds gives the parameter, index and length for a failed element read or write, using the length at that instruction. The array model includes Length and up to 16 initial values in Prefix. Truncated marks incomplete arrays. Null arrays appear as JSON null. The display cap does not restrict verification.
 
 ## Proof boundaries
 

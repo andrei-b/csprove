@@ -44,7 +44,7 @@ expect_exit 1 "$fixtures" --method Meter.AliasBug
 expect_exit 1 "$fixtures" --method Uninitialized..ctor
 expect_exit 1 "$fixtures" --method ArrayTests.PastEnd
 expect_exit 1 "$fixtures" --method ArrayTests.MissingNullCheck
-expect_exit 2 "$fixtures" --method ArrayTests.Writes
+expect_exit 1 "$fixtures" --method ArrayTests.Writes
 expect_exit 1 "$samples" --method Examples.BrokenAbs --json
 expect_exit 2 "$fixtures" --method Fixtures.Typo
 expect_exit 2 "$fixtures" --method Fixtures.Loop

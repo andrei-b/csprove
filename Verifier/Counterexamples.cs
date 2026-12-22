@@ -170,6 +170,11 @@ internal static partial class Checker
             {
                 solver.Write(arrays ? "(declare-const answer Int)" : "(declare-const answer (_ BitVec 32))");
                 if (arrays) Assert("(and (<= (- 2147483648) answer) (<= answer 2147483647))");
+                if (arrays)
+                {
+                    env["@#entry"] = new Term("true",0);
+                    foreach (var (name,term) in f.EntryTerms(names)) env["@"+name] = term;
+                }
                 env["result"] = new Term("answer", arrays ? -1 : 32);
                 foreach (string spec in post) Assert(Specification.Parse(spec,env,arrays));
                 if (solver.Sat())

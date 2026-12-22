@@ -4,7 +4,7 @@ using static MiniRattle.Verification.Term;
 
 namespace MiniRattle.Verification;
 
-internal sealed class Interpreter(MethodDefinition method, Formula formula,
+internal sealed partial class Interpreter(MethodDefinition method, Formula formula,
     Dictionary<string,string> inputs, string[] ensures, Func<MethodReference, Report> resolve, List<Loop> loops)
 {
     sealed class State(Instruction first, string[] args, string?[] locals)
@@ -14,6 +14,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         internal string?[] Locals = locals;
         internal List<string> Stack = [];
         internal Dictionary<string,string> Fields = [];
+        internal Dictionary<string,string> Versions = [];
         internal int Iterations;
         internal List<TracePoint> Trace = [];
         internal bool Abstract;
@@ -22,7 +23,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         internal Dictionary<string,HeadValue>? Head;
         internal string Path = "true";
         internal State Fork(Instruction target, string path) =>
-            new(target, [.. Args], [.. Locals]) { Iterations = Iterations, Trace = [.. Trace], Fields = new(Fields), Stack = [.. Stack], Path = path, Abstract = Abstract, Active = Active, Rank = Rank, Head = Head };
+            new(target, [.. Args], [.. Locals]) { Versions = new(Versions), Iterations = Iterations, Trace = [.. Trace], Fields = new(Fields), Stack = [.. Stack], Path = path, Abstract = Abstract, Active = Active, Rank = Rank, Head = Head };
 
         internal string Pop()
         {
@@ -61,6 +62,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
                 if (++steps > 4096) throw new Unsupported("Path exploration limit exceeded");
                 var i = s.Pc ?? throw new Unsupported("Missing return");
                 formula.Head = s.Head;
+                formula.CurrentCollections = s.Versions;
                 var loop = loops.FirstOrDefault(l => l.Header == i);
                 if (formula.Unroll != null)
                 {
@@ -104,12 +106,17 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
                         heap.Exit(s.Path,$"IL_{i.Offset:x4}",output,ensures);
                         break;
                     }
-                    if (s.Stack.Count != 1) throw new Unsupported("Invalid return stack");
-                    string value = Store(s.Pop(), method.ReturnType.MetadataType);
-                    formula.Returns?.Add((s.Path,value));
-                    // Contracts refer to the entry arguments, even after starg.
-                    var env = method.Parameters.ToDictionary(p => p.Name, p => AsTerm(p.ParameterType.MetadataType, inputs[p.Name]));
-                    env["result"] = AsTerm(method.ReturnType.MetadataType, value);
+                    bool hasResult = method.ReturnType.MetadataType != MetadataType.Void;
+                    if (s.Stack.Count != (hasResult ? 1 : 0)) throw new Unsupported("Invalid return stack");
+                    string? value = hasResult ? Store(s.Pop(), method.ReturnType.MetadataType) : null;
+                    // Contracts refer to entry scalar arguments and the latest collection contents.
+                    var env = WithCollections(method.Parameters.ToDictionary(p => p.Name,
+                        p => AsTerm(p.ParameterType.MetadataType, inputs[p.Name])),s);
+                    if (value != null)
+                    {
+                        formula.Returns?.Add((s.Path,value));
+                        env["result"] = AsTerm(method.ReturnType.MetadataType, value);
+                    }
                     foreach (string spec in ensures)
                     {
                         string predicate = Specification.Parse(spec, env, formula.Integer);
@@ -129,7 +136,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         foreach (var (name,slot) in loop.Names)
             if (state.Locals[slot] is {} value)
                 env[name] = AsTerm(method.Body.Variables[slot].VariableType.MetadataType,value);
-        return env;
+        return WithCollections(env,state);
     }
 
     // Stop at the second visit. No iteration bound is assumed.
@@ -164,6 +171,8 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
             state.Locals[slot] = Fresh($"l{slot}", method.Body.Variables[slot].VariableType.MetadataType);
         foreach (int slot in loop.Args)
             state.Args[slot] = Fresh($"a{slot}", method.Parameters[slot].ParameterType.MetadataType);
+        if (formula.Writable is {} root)
+            state.Versions[root] = formula.FreshContents(root);
         env = LoopEnv(state,loop);
         foreach (string inv in loop.Contract.Invariants)
             state.Path = formula.Bind($"(and {state.Path} {Specification.Parse(inv,env,formula.Integer)})",true);
@@ -178,7 +187,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
                     snapshot[name] = new(formula.Bind(local,width:t.StackWidth()), t);
                 }
             foreach (var p in method.Parameters)
-                if (!p.ParameterType.IsArray) snapshot[p.Name] = new(state.Args[p.Index],p.ParameterType.MetadataType);
+                if (!formula.Arrays.Contains(inputs[p.Name])) snapshot[p.Name] = new(state.Args[p.Index],p.ParameterType.MetadataType);
             formula.Head = state.Head = snapshot;
         }
         state.Active = loop;
@@ -191,7 +200,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
     {
         // Preserve the root symbol for reference locals and reassigned parameters.
         if (formula.Heap != null && type == MetadataType.Class) return x;
-        if (type == MetadataType.Array) throw new Unsupported("Array reassignment");
+        if (type is MetadataType.Array or MetadataType.GenericInstance) throw new Unsupported("Collection reassignment");
         if (formula.Integer)
             return formula.Bind(type == MetadataType.Boolean ? $"(mod {x} 2)" : x);
         if (formula.Width(x) != type.StackWidth()) throw new Unsupported("Stack width mismatch");
@@ -295,6 +304,10 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
                 if (write == null) Push(read);
                 break;
             }
+            case Code.Callvirt when formula.Extended:
+            case Code.Call when formula.Extended:
+                CollectionCall(s,(MethodReference)i.Operand,where,Trap);
+                break;
             case Code.Call:
             {
                 if (formula.Heap != null)
@@ -332,8 +345,11 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
             }
             case Code.Ldlen:
             case Code.Ldelem_I4:
+            case Code.Stelem_I4:
             {
-                string? index = op == Code.Ldelem_I4 ? s.Pop() : null;
+                string? write = op == Code.Stelem_I4 ? s.Pop() : null;
+                if (write != null && formula.Unroll != null) throw new Unsupported("Bounded replay currently requires read-only arrays");
+                string? index = op == Code.Ldlen ? null : s.Pop();
                 string array = s.Pop();
                 if (!formula.Arrays.Contains(array)) throw new Unsupported("Expected int[] argument");
                 Trap($"(< {array}len 0)", "NullReferenceException");
@@ -345,9 +361,15 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
                 }
                 else
                 {
-                    formula.Reads.Add(formula.Checks.Count+1,(array,formula.Bind(index)));
+                    formula.Reads.Add(formula.Checks.Count+1,(array,formula.Bind(index),array+"len"));
                     Trap($"(or (< {index} 0) (>= {index} {array}len))", "IndexOutOfRangeException");
-                    Push(formula.Bind($"({array}at {index})"));
+                    string id = s.Versions.GetValueOrDefault(array,array);
+                    if (write == null) Push(formula.Bind($"({id}at {index})"));
+                    else
+                    {
+                        if (array != formula.Writable) Trap("true","Write outside Modifies");
+                        s.Versions[array] = formula.Update(array+"len",$"(ite (= j {index}) {write} ({id}at j))");
+                    }
                 }
                 break;
             }

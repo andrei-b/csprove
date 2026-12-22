@@ -52,7 +52,7 @@ internal sealed partial class Specification
         return new($"({kind} (({index} Int)) ({op} {range} {body}))",0);
     }
 
-    Term ArrayTerm(string id)
+    Term ArrayTerm(string id, int width)
     {
         if (Current is "==" or "!=" && tokens[pos+1] == "null")
         {
@@ -61,11 +61,13 @@ internal sealed partial class Specification
             return new(equal ? $"(< {id}len 0)" : $"(>= {id}len 0)",0);
         }
         safe.Add($"(>= {id}len 0)");
-        if (Current == ".Length") { Take(); return new($"{id}len",-1); }
+        if ((width == -2 && Current == ".Length") || (width == -4 && Current == ".Count")) { Take(); return new($"{id}len",-1); }
         Expect("[");
         string index = Number();
         Expect("]");
-        safe.Add($"(and (<= 0 {index}) (< {index} {id}len))");
+        if (width == -5)
+            safe.Add($"(and (<= (- 2147483648) {index}) (<= {index} 2147483647) ({id}has {index}))");
+        else safe.Add($"(and (<= 0 {index}) (< {index} {id}len))");
         return new($"({id}at {index})",-1);
     }
 

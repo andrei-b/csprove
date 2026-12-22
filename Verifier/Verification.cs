@@ -30,6 +30,7 @@ public sealed record Report(string Method, string Status, string Detail,
     public string[] Modifies { get; init; } = [];
     public Dictionary<string,string[]> ClassInvariants { get; init; } = [];
     public StateWitness? State { get; init; }
+    public Dictionary<string,object?>? CollectionsAtCheck { get; init; }
     public string[] Requires { get; init; } = [];
     public string[] Ensures { get; init; } = [];
 }
@@ -90,11 +91,12 @@ internal static partial class Checker
             Report report;
             try
             {
+                bool collections = m.Parameters.Any(p => Formula.Kind(p.ParameterType) != null);
                 bool objects = !m.IsStatic || m.Parameters.Any(p => p.ParameterType.MetadataType == MetadataType.Class)
-                    || attributes.Any(a => a.AttributeType.FullName == Modifies);
+                    || (!collections && attributes.Any(a => a.AttributeType.FullName == Modifies));
                 if (!m.HasBody || m.HasGenericParameters || m.DeclaringType.HasGenericParameters)
                     throw new Unsupported("Expected non-generic method");
-                if (!objects || m.ReturnType.MetadataType is not (MetadataType.Void or MetadataType.Class))
+                if (!(collections && m.ReturnType.MetadataType == MetadataType.Void) && (!objects || m.ReturnType.MetadataType is not (MetadataType.Void or MetadataType.Class)))
                     _ = m.ReturnType.MetadataType.Bits();
                 if (m.Parameters.Any(p => string.IsNullOrEmpty(p.Name) || p.Name is "result" or "true" or "false" or "this" or "null")
                     || m.Parameters.Select(p => p.Name).Distinct().Count() != m.Parameters.Count)
@@ -113,19 +115,20 @@ internal static partial class Checker
                 if (post.Length == 0 && !objects) throw new BadContract("Missing Ensures");
                 loops = ControlFlowGraph.Discover(m);
                 var specs = pre.Concat(post).Concat(loops.SelectMany(l => l.Contract.Invariants)).ToArray();
-                bool extended = m.Parameters.Any(p => p.ParameterType.IsArray) ||
+                bool extended = collections ||
                     specs.Any(x => System.Text.RegularExpressions.Regex.IsMatch(x, @"\b(forall|exists|factorial)\s*\("));
-                if (!objects && extended && (m.ReturnType.MetadataType != MetadataType.Int32 ||
+                if (!objects && extended && ((m.ReturnType.MetadataType != MetadataType.Int32 && !(collections && m.ReturnType.MetadataType == MetadataType.Void)) ||
                     m.Parameters.Any(p => p.ParameterType.MetadataType != MetadataType.Int32 &&
-                        p.ParameterType is not ArrayType { IsVector:true, ElementType.MetadataType: MetadataType.Int32 }) ||
+                        Formula.Kind(p.ParameterType) == null) ||
                     m.Body.Variables.Any(v => v.VariableType.MetadataType is not (MetadataType.Int32 or MetadataType.Boolean))))
-                    throw new Unsupported("Extended contracts require int and read-only int[] arguments and an int result");
+                    throw new Unsupported("Expected int or supported collection inputs and an int or void result");
                 Report Check(bool integer)
                 {
                     f = new Formula { Integer = integer, Extended = extended };
                     var names = m.Parameters.ToDictionary(p => p.Name, p => $"a{p.Index}");
-                    foreach (var p in m.Parameters) f.Input(names[p.Name], p.ParameterType.MetadataType);
-                    var env = integer ? m.Parameters.ToDictionary(p => p.Name,p => new Term(names[p.Name],p.ParameterType.IsArray ? -2 : -1)) : m.Environment(names);
+                    if (collections) f.ConfigureCollections(m, names);
+                    foreach (var p in m.Parameters) f.Input(names[p.Name], f.Arrays.Contains(names[p.Name]) ? MetadataType.Array : p.ParameterType.MetadataType);
+                    var env = integer ? f.EntryTerms(names) : m.Environment(names);
                     foreach (string spec in pre) f.Assume(Specification.Parse(spec, env, integer));
                     new Interpreter(m, f, names, post, Resolve, loops).Run();
                     return f.Solve(name, m, names, trustedProofs);
@@ -160,7 +163,7 @@ internal static partial class Checker
             return done[m] = report with
             {
                 SourceLocation = report.Status == "PROVED" ? null : BuildDiagnostics.Location(m, report.Detail),
-                Modifies = f.Heap?.Modifies ?? [],
+                Modifies = f.Heap?.Modifies ?? f.CollectionFrame,
                 ClassInvariants = f.Heap?.Invariants ?? [],
                 Blocks = ControlFlowGraph.Blocks(m),
                 WitnessId = f.WitnessId,

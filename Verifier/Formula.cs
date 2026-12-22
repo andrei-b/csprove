@@ -13,19 +13,21 @@ internal record Obligation(string Failure, string Message, string? Result, bool 
 
 internal sealed record TracePoint(int Offset, Dictionary<string,string> Symbols);
 
-internal sealed class Formula
+internal sealed partial class Formula
 {
     internal int? Unroll { get; init; }
     internal List<TracePoint>? Trace;
     internal Dictionary<string,TracePoint[]> Traces { get; } = [];
     internal string Script => script.ToString();
     readonly StringBuilder script = new();
+    internal Dictionary<string,string>? CurrentCollections;
+    readonly Dictionary<int,string> collectionSnapshots = [];
     internal SymbolicHeap? Heap { get; set; }
     readonly List<Dictionary<string,string>> snapshots = [];
     internal Dictionary<string,HeadValue>? Head { get; set; }
     internal int? WitnessId { get; private set; }
     internal BoundsWitness? Bounds { get; private set; }
-    internal Dictionary<int,(string Array,string Index)> Reads { get; } = [];
+    internal Dictionary<int,(string Array,string Index,string Length)> Reads { get; } = [];
     string Logic => Extended ? "ALL" : Integer ? "QF_NIA" : "QF_BV";
     internal bool Submitted { get; private set; }
     internal string? Query(int? id)
@@ -48,6 +50,8 @@ internal sealed class Formula
         if (Extended && type == MetadataType.Array)
         {
             Arrays.Add(name);
+            if (Kinds.GetValueOrDefault(name) == CollectionKind.Dictionary)
+                script.AppendLine($"(declare-fun {name}has (Int) Bool)");
             script.AppendLine($"(declare-const {name}len Int)");
             Assume($"(and (<= (- 1) {name}len) (<= {name}len 2147483647))");
             script.AppendLine($"(declare-const {name}data (Array Int Int))");
@@ -80,6 +84,8 @@ internal sealed class Formula
     internal void Check(string path, string failure, string message, string? result = null, bool abstractPath = false)
     {
         if (Checks.Count >= 512) throw new Unsupported("Too many proof obligations");
+        if (Writable is {} root)
+            collectionSnapshots[Checks.Count+1] = CurrentCollections?.GetValueOrDefault(root,root) ?? root;
         if (Heap != null) snapshots.Add(new(Heap.Current));
         Checks.Add(new(Bind($"(and {path} {failure})", true), message, result, abstractPath, Head));
         if (Trace != null) Traces[Checks[^1].Failure] = Trace.ToArray();
@@ -109,21 +115,33 @@ internal sealed class Formula
         {
             if (Reads.TryGetValue(WitnessId.Value, out var read))
                 Bounds = new(parameters.Single(p => p.Value == read.Array).Key,
-                    solver.Number(read.Index),solver.Number(read.Array + "len"));
-            var values = new Dictionary<string,object>();
-            foreach (var p in m.Parameters)
+                    solver.Number(read.Index),solver.Number(read.Length));
+            object? View(string root, string id)
             {
-                string id = parameters[p.Name];
-                if (!Arrays.Contains(id)) { values[p.Name] = solver.Number(id); continue; }
                 int length = solver.Number(id + "len");
-                if (length < 0) { values[p.Name] = null!; continue; }
+                if (length < 0) return null;
+                if (Kinds.GetValueOrDefault(root) == CollectionKind.Dictionary)
+                {
+                    var entries = new Dictionary<int,int?>();
+                    foreach (var sampleKey in parameters.Values.Where(v => !Arrays.Contains(v)).Select(solver.Number).Append(0).Distinct())
+                    {
+                        string k = sampleKey < 0 ? $"(- {-(long)sampleKey})" : sampleKey.ToString();
+                        entries[sampleKey] = solver.Number($"(ite ({id}has {k}) 1 0)") == 1 ? solver.Number($"({id}at {k})") : null;
+                    }
+                    return new DictionaryWitness(entries, true);
+                }
                 var prefix = Enumerable.Range(0,Math.Min(16,length)).Select(i => solver.Number($"({id}at {i})")).ToArray();
-                values[p.Name] = new ArrayWitness(length,prefix,length > prefix.Length);
+                return new ArrayWitness(length,prefix,length > prefix.Length);
             }
+            var values = parameters.ToDictionary(p => p.Key, p => Arrays.Contains(p.Value)
+                ? View(p.Value,p.Value)! : (object)solver.Number(p.Value));
+            Dictionary<string,object?>? atCheck = null;
+            if (Writable is {} root && collectionSnapshots.TryGetValue(WitnessId.Value, out string? version))
+                atCheck = new() { [parameters.Single(p => p.Value == root).Key] = View(root,version) };
             var snapshot = broken.Head?.ToDictionary(p => p.Key, p => (object)solver.Number(p.Value.Symbol));
             bool hypothetical = broken.Abstract || broken.Message.Contains("Int32 range");
             return new Report(method, hypothetical ? "UNKNOWN" : "FAILED", broken.Message, values,
-                broken.Result == null ? null : solver.Number(broken.Result)) { LoopHead = snapshot };
+                broken.Result == null ? null : solver.Number(broken.Result)) { LoopHead = snapshot, CollectionsAtCheck = atCheck };
         }
         var inputs = m.Parameters.ToDictionary(p => p.Name, p =>
             (p.ParameterType.MetadataType == MetadataType.Class ? MetadataType.UInt32 : p.ParameterType.MetadataType)

@@ -6,7 +6,7 @@ namespace MiniRattle.Verification;
 internal sealed class Unsupported(string message) : Exception(message);
 internal sealed class BadContract(string message) : Exception(message);
 
-// Width -3 denotes an object identity, -2 denotes an array reference, -1 denotes a mathematical integer, zero a Boolean. Specification arithmetic grows its signed width
+// Widths -5 and -4 denote dictionaries and sequences. Width -3 denotes an object identity, -2 denotes an array reference, -1 denotes a mathematical integer, zero a Boolean. Specification arithmetic grows its signed width
 // at each operation so it is exact even when the implementation wraps.
 internal readonly record struct Term(string Text, int Width = 32)
 {
@@ -153,10 +153,23 @@ internal sealed partial class Specification
         }
         if (integer && Current == "(" && part is "forall" or "exists") return Quantifier(part);
         if (integer && Current == "(" && part == "factorial") return Factorial();
+        if (integer && Current == "(" && part == "contains")
+        {
+            Expect("(");
+            string map = Take();
+            if (!names.TryGetValue(inOld ? "@" + map : map, out var dictionary) || dictionary.Width != -5)
+                throw new BadContract("contains expects a dictionary");
+            Expect(",");
+            string index = Number();
+            Expect(")");
+            safe.Add($"(>= {dictionary.Text}len 0)");
+            safe.Add($"(and (<= (- 2147483648) {index}) (<= {index} 2147483647))");
+            return new($"({dictionary.Text}has {index})",0);
+        }
         if (bound.TryGetValue(part,out var variable)) return variable;
         if (part == "old" && Current == "(")
         {
-            if (inOld || !names.ContainsKey("@#entry")) throw new BadContract("old requires an object postcondition");
+            if (inOld || !names.ContainsKey("@#entry")) throw new BadContract("old requires an entry snapshot");
             Take();
             inOld = true;
             var saved = Expression();
@@ -167,7 +180,7 @@ internal sealed partial class Specification
         string key = inOld ? "@" + part : part;
         if (names.TryGetValue(key, out var symbol))
         {
-            if (symbol.Width == -2) return ArrayTerm(symbol.Text);
+            if (symbol.Width is -2 or -4 or -5) return ArrayTerm(symbol.Text, symbol.Width);
             if (symbol.Width == -3 && Current.StartsWith('.'))
             {
                 string field = key + Take();

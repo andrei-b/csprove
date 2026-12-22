@@ -77,7 +77,7 @@ public sealed class ContractAnalyzer : DiagnosticAnalyzer
             i += match.Length;
         }
         if (stack.Count > 0) return (Syntax, $"Missing '{stack.Peek()}'");
-        var names = new HashSet<string> { "true", "false", "null", "implies", "factorial", "forall", "exists" };
+        var names = new HashSet<string> { "true", "false", "null", "implies", "contains", "factorial", "forall", "exists" };
         if (method?.IsStatic != true)
         {
             names.Add("this");

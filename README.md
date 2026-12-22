@@ -2,13 +2,13 @@
 
 A C# contract verifier inspired by Rattle.
 
-## MiniRattle 1.1
+## MiniRattle 1.2
 
 See [the Windows demo, SQLite and MCP guide](Agent.md) for the new features.
 
 A small C# experiment in verifying contracts on compiled .NET methods. Mono.Cecil reads the CIL from a DLL. The verifier symbolically follows branches and checks annotated loops by induction and asks Z3 whether any allowed input violates the contract or raises a modeled exception. It never invokes the target methods. The separate test program calls known fixtures to replay counterexamples.
 
-## Install CSProve 1.1
+## Install CSProve 1.2
 
 Install the .NET 8 SDK and put the Z3 executable on PATH. Download the csprove-packages artifact from a successful [verification run](https://github.com/andrei-b/csprove/actions/workflows/verify.yml) and extract its three NuGet packages into a directory named feed. Alternatively, generate the packages from a checkout with Python 3 and the following commands.
 
@@ -32,17 +32,17 @@ The local feed is then artifacts/packages. For a new consumer project, save this
 
 Install the command in a dedicated directory and add the contract attributes and C# analyzer to the project. Replace MyProject with your project name.
 
-    dotnet tool install CSProve.Tool --version 1.1.0 --tool-path ./tools-local --configfile NuGet.Config
+    dotnet tool install CSProve.Tool --version 1.2.0 --tool-path ./tools-local --configfile NuGet.Config
     ./tools-local/csprove --version
     ./tools-local/csprove --help
-    dotnet add MyProject.csproj package CSProve.Contracts --version 1.1.0
+    dotnet add MyProject.csproj package CSProve.Contracts --version 1.2.0
     dotnet build MyProject.csproj -c Release
     ./tools-local/csprove bin/Release/net8.0/MyProject.dll
     ./tools-local/csprove bin/Release/net8.0/MyProject.dll --json
 
 For programmatic verification, add CSProve.Verification from the same feed. Keep NuGet.org enabled for Mono.Cecil 0.11.6 or provide that dependency in your offline feed.
 
-    dotnet add MyProject.csproj package CSProve.Verification --version 1.1.0
+    dotnet add MyProject.csproj package CSProve.Verification --version 1.2.0
 
 ## Search for a concrete counterexample
 
@@ -131,6 +131,40 @@ CSP001 through CSP003 are warnings configurable in .editorconfig. CSP100 through
     python3 Tests/test_build.py
     python3 Tests/test_agent.py
     python3 Tests/test_repair.py
+
+## Mutable arrays and collections
+
+[Collections.cs](Advanced/Collections.cs) has eleven worked examples. Each method accepts ordinary .NET inputs. The verifier tracks collection contents across branch paths and checks every modeled access for null, bounds, emptiness or missing keys.
+
+    [Requires("items != null && items.Count > 0")]
+    [Modifies("items")]
+    [Ensures("result == old(items[0]) && items.Count == old(items.Count) - 1")]
+    [Ensures("forall(j, 0, items.Count, items[j] == old(items[j + 1]))")]
+    public static int RemoveFirst(List<int> items)
+    {
+        int first = items[0];
+        items.RemoveAt(0);
+        return first;
+    }
+
+Modifies names a writable parameter. A write without permission is a contract violation even if the original contents are restored. An unknown parameter in the frame makes the contract invalid. A postcondition refers to the current contents and the original scalar arguments. Use old(...) for entry values. Quantified indices remain in scope inside old(...).
+
+| Parameter type | Modeled C# operations | Contract expressions |
+| --- | --- | --- |
+| int[] | Length, element read and assignment | a.Length, a[i] |
+| List&lt;int&gt; | Count, indexer read and assignment, Add, RemoveAt | items.Count, items[i] |
+| Stack&lt;int&gt; | Count, Push, Pop, Peek | stack.Count, stack[0] for the top |
+| Queue&lt;int&gt; | Count, Enqueue, Dequeue, Peek | queue.Count, queue[0] for the front |
+| Dictionary&lt;int,int&gt; | ContainsKey, indexer read and assignment, Add, Remove | contains(map, key), map[key] |
+
+Invariants can relate the current contents to entry values. At an induction head the verifier considers arbitrary contents of the writable collection consistent with the invariant. An array keeps its original length. See Fill for a quantified prefix invariant and DrainQueue for a decreasing Count.
+
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Advanced/bin/Release/net8.0/Advanced.dll --method Collections.Fill
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Tests/bin/Release/net8.0/Tests.dll --method CollectionBugs.LostValue --json
+
+The second command intentionally fails. Compare Inputs with CollectionsAtCheck to see the faulty swap overwrite both elements. Bounds uses the length at the offending operation. Dictionary witnesses sample the integer arguments and zero. Null denotes an absent key. Unsampled keys are unspecified.
+
+**Scope of the model.** Use static methods returning int or void with int parameters, the supported collection types and int or bool locals. A writable method may have only one collection parameter. Multiple collection parameters with a write frame yield UNKNOWN to avoid unsound assumptions about aliasing. Collections are modeled sequentially with ordinary .NET semantics, default integer dictionary equality and sufficient storage. Custom comparers, dictionary cardinality, allocation failures, collection reassignment, nested collections, arbitrary calls and mixing object fields with collection mutation are outside this model. The bounded --find mode remains limited to scalar and read-only array examples. Use ordinary verification for collection effects.
 
 ## Advanced examples
 
@@ -253,7 +287,7 @@ The searches accept empty arrays and duplicates. Binary search uses the half-ope
 
 The second postcondition rules out returning a large sentinel absent from the input. Both quantifiers use a fresh integer variable, an inclusive lower bound and an exclusive upper bound. An empty range makes forall true and exists false. Nested quantifiers are supported. Each predicate must be Boolean and its accesses must be defined throughout the range. Logical AND and OR guard the right operand using short-circuit evaluation. Undefined contract reads make the clause unsatisfied.
 
-This first array model supports read-only, one-dimensional int[] arguments, int scalar arguments and an int return value. The verifier checks null on length and element loads and proves both index bounds before each element read. It uses Z3 arrays and mathematical integer arithmetic with explicit Int32 range obligations. Array writes, array allocation, arbitrary calls in this mode and unsupported conversions return UNKNOWN. Division by constant 2 is supported for midpoint calculations. The specification operator factorial(x) is a finite exact definition for 0 through 12, independent of the loop under test. An unproved arithmetic range check or an inconclusive solver response gives UNKNOWN.
+One-dimensional int[] arguments support reads and writes with null and bounds checks. Collection methods use mathematical integer arithmetic with explicit Int32 range obligations. Array allocation and unsupported conversions return UNKNOWN. Division by constant 2 is supported for midpoint calculations. The specification operator factorial(x) is a finite exact definition for 0 through 12, independent of the loop under test. An unproved arithmetic range check or an inconclusive solver response gives UNKNOWN.
 
 Use the [agent guide](Agent.md) to inspect a basic-block graph, replay a single obligation or read an array counterexample.
 
@@ -310,7 +344,7 @@ WideSum widens its first operand before adding. BrokenWideSum widens the result 
 
 The CLI JSON fields Inputs and Result contain Booleans or integer numbers. Read ParameterTypes and ReturnType for their declared types. Use an integer-preserving JSON reader for 64-bit values. In C# use Report.Values and Report.ReturnValue. The older Inputs and Result accessors cover Int32-compatible values only.
 
-Floating-point values, decimal, native-sized integers, enums, strings and mutable arrays remain unsupported. Some integer opcodes, including shifts and remainder, also return UNKNOWN.
+Floating-point values, decimal, native-sized integers, enums, strings and multidimensional arrays remain unsupported. Some integer opcodes, including shifts and remainder, also return UNKNOWN.
 
 ## Run it
 
@@ -386,7 +420,7 @@ Exit codes are 0 when all selected methods are proved, 1 for counterexamples and
 
 ## Scope and trust
 
-This prototype assumes ordinary, valid, compiler-generated CIL from trusted projects. It handles static, non-generic integer and Boolean methods, arguments and locals, constants, comparisons, selected bitwise operations and forward branches. The exact opcode list is in Verifier/Interpreter.cs. External, recursive or unverified calls, static fields, array writes, unsupported loop shapes, switch instructions, exception handlers, unsupported heap effects and other unsupported instructions lead to UNKNOWN, even when a path may be infeasible. Compiler optimization can change the emitted opcodes.
+This prototype assumes ordinary, valid, compiler-generated CIL from trusted projects. It handles static, non-generic integer and Boolean methods, arguments and locals, constants, comparisons, selected bitwise operations and forward branches. The exact opcode list is in Verifier/Interpreter.cs. Unmodeled external, recursive or unverified calls, static fields, unsupported collection operations, unsupported loop shapes, switch instructions, exception handlers, unsupported heap effects and other unsupported instructions lead to UNKNOWN, even when a path may be infeasible. Compiler optimization can change the emitted opcodes.
 
 The verifier reasons from method entry. It assumes type initialization succeeded and ignores external failures such as process termination. No proof covers callers, source-to-CIL translation, the CLR, JIT, machine code or the verifier itself. The implementation trusts Mono.Cecil, the symbolic interpreter, the contract parser and Z3. It produces solver verdicts without independently checked proof certificates. Use this as a learning tool.
 

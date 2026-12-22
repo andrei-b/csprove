@@ -9,7 +9,7 @@ from xml.sax.saxutils import quoteattr
 
 root = Path(__file__).resolve().parents[1]
 feed = root / "artifacts/packages"
-version = "1.1.0"
+version = "1.2.0"
 
 with tempfile.TemporaryDirectory(prefix="csprove packages ") as folder:
     work = Path(folder)
@@ -53,10 +53,16 @@ public static class Consumer
     [Ensures("result == n")] public static int Good(int n) => n;
     [Ensures("result == n")] public static int Bug(int n) => 0;
     [Ensures("result == typo")] public static int Invalid(int n) => n;
+    [Requires("map != null")]
+    [Modifies("map")]
+    [Ensures("contains(map, key) && map[key] == value")]
+    public static void Set(System.Collections.Generic.Dictionary<int,int> map, int key, int value)
+        => map[key] = value;
     public static int Main()
     {
         var proof = ContractVerifier.Verify(typeof(Consumer).Assembly.Location);
-        return proof.Methods.Count == 3 && proof.ExitCode == 2 &&
+        return proof.Methods.Count == 4 && proof.ExitCode == 2 &&
+            proof.Methods.Single(m => m.Method == "Consumer.Set").Verdict == Verdict.Proved &&
             proof.Methods.Single(m => m.Method == "Consumer.Good").Verdict == Verdict.Proved &&
             proof.Methods.Single(m => m.Method == "Consumer.Bug").Verdict == Verdict.Failed &&
             proof.Methods.Single(m => m.Method == "Consumer.Invalid").Verdict == Verdict.Invalid ? 0 : 1;
@@ -66,6 +72,7 @@ public static class Consumer
     run("dotnet", "restore", project, "--configfile", config)
     output = run("dotnet", "build", project, "--no-restore", "-c", "Release")
     assert "warning CSP002" in output and "AD0001" not in output, output
+    assert "Unknown contract name 'contains'" not in output, output
     assembly = work / "bin/Release/net8.0/Consumer.dll"
     run("dotnet", assembly)
     assert "PROVED" in run(cli, assembly, "--method", "Consumer.Good")

@@ -259,7 +259,7 @@ class Index:
                   "get_invariants":["Loops","ClassInvariants"],
                   "get_effects":["Modifies","ClassInvariants","Obligations"], "get_obligations":["Obligations","WitnessId"],
                   "get_control_flow":["Blocks","Loops"],
-                  "get_dependencies":["Dependencies"], "get_counterexample":["ParameterTypes","ReturnType","Inputs","Result","LoopHead","Bounds","WitnessId","State"]}[tool]
+                  "get_dependencies":["Dependencies"], "get_counterexample":["ParameterTypes","ReturnType","Inputs","Result","LoopHead","Bounds","WitnessId","State","CollectionsAtCheck"]}[tool]
         return [{k:r[k] for k in ["Signature","Status","Detail"]+fields}
                 for r in map(lambda row: json.loads(row[0]), rows)]
 
@@ -293,7 +293,7 @@ def serve(index):
             if action == "initialize":
                 v = p.get("protocolVersion")
                 reply["result"] = dict(protocolVersion=v if v in versions else versions[0],
-                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"1.1.0"})
+                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"1.2.0"})
             elif action == "ping":
                 reply["result"] = {}
             elif action == "tools/list":

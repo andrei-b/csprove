@@ -81,3 +81,20 @@ try:
 finally:
     p.stdin.close()
     p.wait(timeout=5)
+
+# Exercise collection snapshots on an assembly containing deliberately broken methods.
+p = subprocess.Popen([sys.executable, "-I", str(root / "agent.py"), "serve", "--database", ":memory:",
+                      "--assembly", str(root / "Tests/bin/Release/net8.0/Tests.dll")],
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+try:
+    method = "CollectionBugs.LostValue"
+    assert call("verify_method", method)[0]["Status"] == "FAILED"
+    assert call("get_effects", method)[0]["Modifies"] == ["a"]
+    witness = call("get_counterexample", method)[0]
+    before = witness["Inputs"]["a"]["Prefix"]
+    assert before[0] != before[1]
+    assert witness["CollectionsAtCheck"]["a"]["Prefix"] == [before[1],before[1]]
+    print("MCP passed collection effects and snapshots")
+finally:
+    p.stdin.close()
+    p.wait(timeout=5)

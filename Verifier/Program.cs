@@ -152,6 +152,8 @@ try
     {
         Console.WriteLine($"{r.Status,-8} {r.Method}  {r.Detail}");
         if (r.Bounds is {} b) Console.WriteLine($"         {b.Parameter}[{b.Index}] with length {b.Length}");
+        if (r.CollectionsAtCheck != null)
+            Console.WriteLine($"         at check {JsonSerializer.Serialize(r.CollectionsAtCheck)}");
         if (r.State != null)
         {
             Console.WriteLine($"         entry    {JsonSerializer.Serialize(r.State.Entry)}");
