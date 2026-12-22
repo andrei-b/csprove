@@ -26,6 +26,8 @@ if exist tools\NuGet.Config (
 for %%C in (Debug Release) do (
  dotnet build MiniRattle.sln --no-restore -m:1 -c %%C --disable-build-servers || exit /b 1
  dotnet Tests\bin\%%C\net8.0\Tests.dll || exit /b 1
+ dotnet Verifier\bin\%%C\net8.0\Verifier.dll Advanced\bin\%%C\net8.0\Advanced.dll --msbuild || exit /b 1
+ dotnet Advanced\bin\%%C\net8.0\Advanced.dll || exit /b 1
 )
 popd
 

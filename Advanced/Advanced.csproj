@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../Contracts/Contracts.csproj" /></ItemGroup>
+  <Import Project="../build/CSProve.targets" />
+</Project>

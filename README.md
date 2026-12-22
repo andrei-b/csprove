@@ -48,6 +48,19 @@ CSP001 through CSP003 are warnings configurable in .editorconfig. CSP100 through
     python3 Tests/test_agent.py
     python3 Tests/test_repair.py
 
+## Advanced examples
+
+The [Advanced project](Advanced) is a proof suite in which every annotated method must pass. Both build scripts verify it and run its independent runtime checks in Debug and Release.
+
+- [LowerBound](Advanced/Partitions.cs) partitions a sorted array into values strictly below the key and values at least as large. The returned insertion point handles duplicates, missing keys and empty arrays.
+- [FirstMaximum](Advanced/Partitions.cs) returns the earliest maximum in a nonempty array. A strict inequality for all earlier elements rules out returning a later tie.
+- [TryTransfer](Advanced/Account.cs) transfers a positive amount between distinct non-null accounts. The contracts require exact balance changes on success, unchanged balances on rejection, nonnegative balances and conservation of the total. The method rejects insufficient funds and destination overflow. This model assumes sequential execution.
+
+After building the solution, inspect the individual proofs and run the [boundary checks](Advanced/Program.cs).
+
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Advanced/bin/Release/net8.0/Advanced.dll
+    dotnet Advanced/bin/Release/net8.0/Advanced.dll
+
 ## Bug detection and repair
 
 Build with MiniRattle.cmd --build and run Repair.cmd on Windows. The demo previews four fixes and shows two rejection cases. It leaves the intentionally broken examples intact. On other platforms, build the Release configuration and use the verifier directly.

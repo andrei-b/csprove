@@ -7,6 +7,9 @@ dotnet restore MiniRattle.sln -m:1
 for config in Debug Release; do
     dotnet build MiniRattle.sln --no-restore -m:1 -c "$config"
     dotnet "Tests/bin/$config/net8.0/Tests.dll"
+    advanced="Advanced/bin/$config/net8.0/Advanced.dll"
+    dotnet "Verifier/bin/$config/net8.0/Verifier.dll" "$advanced" --msbuild
+    dotnet "$advanced"
 done
 
 verify() { dotnet Verifier/bin/Release/net8.0/Verifier.dll "$@"; }
