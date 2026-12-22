@@ -37,16 +37,21 @@ with tempfile.TemporaryDirectory(prefix="csprove packages ") as folder:
         "--version", version, "--configfile", config)
     cli = work / "bin-tools" / ("csprove.exe" if os.name == "nt" else "csprove")
     assert run(cli, "--version").strip() == f"csprove {version}"
+    run("dotnet", "tool", "install", "CSProve.Instrumentation", "--tool-path", work / "bin-tools",
+        "--version", "1.4.0-preview.1", "--configfile", config)
+    instrument = work / "bin-tools" / ("csprove-instrument.exe" if os.name == "nt" else "csprove-instrument")
     project = work / "Consumer.csproj"
     project.write_text(f"""<Project Sdk="Microsoft.NET.Sdk">
       <PropertyGroup><TargetFramework>net8.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup>
       <ItemGroup>
         <PackageReference Include="CSProve.Contracts" Version="{version}"/>
+        <PackageReference Include="CSProve.Runtime" Version="1.4.0-preview.1"/>
         <PackageReference Include="CSProve.Verification" Version="{version}"/>
       </ItemGroup>
     </Project>""", encoding="utf-8")
     (work / "Program.cs").write_text("""using MiniRattle;
 using CSProve;
+using CSProve.Runtime;
 using System.Linq;
 public static class Consumer
 {
@@ -62,6 +67,9 @@ public static class Consumer
     public static int Count(int n) => n == 0 ? 0 : 1 + Count(n - 1);
     public static int Main()
     {
+        try { RuntimeContract.Require(Good(-1) >= 0); return 2; }
+        catch (ContractViolationException e) when (e.Kind == ContractKind.Precondition &&
+            e.Expression == "Good(-1) >= 0" && e.MemberName == "Main" && e.LineNumber > 0) { }
         var proof = ContractVerifier.Verify(typeof(Consumer).Assembly.Location, null, new SolverOptions(Profile:true));
         return proof.Methods.All(m => m.Verdict == Verdict.Invalid || m.Evidence.SolverProfile?.Checks == 2) && proof.Methods.Count == 5 && proof.ExitCode == 2 &&
             proof.Methods.Single(m => m.Method == "Consumer.Count").Verdict == Verdict.Proved &&
@@ -78,6 +86,8 @@ public static class Consumer
     assert "Unknown contract name 'contains'" not in output, output
     assembly = work / "bin/Release/net8.0/Consumer.dll"
     run("dotnet", assembly)
+    # The fixture contains an intentionally invalid postcondition. The packaged tool must reject it.
+    assert "typo" in run(instrument, assembly, work / "checked/Consumer.dll", expected=2)
     assert "PROVED" in run(cli, assembly, "--method", "Consumer.Good")
     failure = json.loads(run(cli, assembly, "--method", "Consumer.Bug", "--json", expected=1))[0]
     assert failure["Status"] == "FAILED" and failure["Inputs"]["n"] != 0, failure
@@ -87,4 +97,4 @@ public static class Consumer
     assert "CSP102" in run(cli, assembly, "--msbuild", "--method", "Consumer.Invalid", expected=2)
     assert "VERIFIED" in run(cli, assembly, "--method", "Consumer.Bug", "--sources", work,
                              "--repair", "--replacement", "n")
-print("Passed isolated tool installation, compiler diagnostics, public API, CLI verdicts and repair")
+print("Passed isolated tool installation, runtime contracts, compiler diagnostics, public API, CLI verdicts and repair")

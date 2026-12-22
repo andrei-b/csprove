@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <CSProveInstrumenterPath Condition="'$(CSProveInstrumenterPath)' == ''">$(MSBuildThisFileDirectory)../Instrumentation/bin/$(Configuration)/net8.0/CSProve.Instrumentation.dll</CSProveInstrumenterPath>
+  </PropertyGroup>
+  <Target Name="CSProveInstrument" AfterTargets="Build"
+          Condition="'$(CSProveInstrument)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(IsCrossTargetingBuild)' != 'true'">
+    <Error Condition="!Exists('$(CSProveInstrumenterPath)')" Code="CSP200" Text="Build CSProve.Instrumentation first or set CSProveInstrumenterPath." />
+    <Error Condition="!Exists('$(TargetDir)CSProve.Runtime.dll')" Code="CSP200" Text="Reference CSProve.Runtime in the target application." />
+    <ItemGroup>
+      <_CSProveSupport Include="$(TargetDir)**/*" Exclude="$(TargetDir)checked/**/*;$(TargetPath);$(TargetDir)$(TargetName).pdb" />
+    </ItemGroup>
+    <Exec Command="dotnet &quot;$(CSProveInstrumenterPath)&quot; &quot;$(TargetPath)&quot; &quot;$(TargetDir)checked/$(TargetFileName)&quot;" />
+    <Copy SourceFiles="@(_CSProveSupport)" DestinationFiles="@(_CSProveSupport->'$(TargetDir)checked/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

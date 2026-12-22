@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>csprove-instrument</ToolCommandName>
+    <Version>1.4.0-preview.1</Version>
+    <Description>Generate a checked copy of a .NET assembly from CSProve contract attributes.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+    <ProjectReference Include="../Runtime/CSProve.Runtime.csproj" />
+    <Compile Include="../Verifier/ContractLexer.cs" Link="ContractLexer.cs" />
+  </ItemGroup>
+</Project>

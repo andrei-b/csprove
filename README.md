@@ -12,6 +12,53 @@ Install the [CSProve extension](vscode/README.md) from its VSIX, open this folde
 
 CSProve models the signed int and long overloads of Math.Min, Math.Max, Math.Abs and Math.Clamp. Collection proofs use int arithmetic. Math.Abs requires excluding the minimum signed value, and Math.Clamp requires ordered limits. Violations produce exception obligations.
 
+## Runtime contracts (1.4 preview)
+
+CSProve.Runtime is a standalone .NET 8 library. Explicit checks run in Debug and Release without Z3. After building and packing the solution, add the package from the local feed.
+
+    dotnet add MyProject.csproj package CSProve.Runtime --version 1.4.0-preview.1 --source artifacts/packages
+
+Use a wrapper to check inputs before calling a verified method and outputs after it returns.
+
+    using CSProve.Runtime;
+
+    static void Adjust(int[] prices, int floor, int cap)
+    {
+        RuntimeContract.Require(prices != null);
+        RuntimeContract.Require(0 <= floor && floor <= cap);
+        var old = RuntimeContract.Snapshot(prices);
+        BatchPricing.ApplyLimits(prices, floor, cap);
+        for (int i = 0; i < prices.Length; i++)
+            RuntimeContract.Ensure(prices[i] == Math.Clamp(old[i], floor, cap));
+    }
+
+Call RuntimeContract.Invariant at object or loop boundaries and RuntimeContract.Assert for local checks. A false predicate throws ContractViolationException with Kind, Expression, Detail, MemberName, FilePath and LineNumber. The compiler supplies the predicate text and call site. Exceptions raised while evaluating a predicate propagate normally. Avoid putting secrets in check expressions or messages.
+
+Save scalar values in locals before mutation. Snapshot copies a one-dimensional array of unmanaged values and takes linear time and space. Checks do not undo mutations.
+
+Keep explicit runtime calls outside methods submitted to the static verifier. For automatic checks, instrument a separate copy after compilation.
+
+### Automatic IL instrumentation
+
+Reference CSProve.Runtime in the target application and import [CSProve.Runtime.targets](build/CSProve.Runtime.targets) as in [TicketDemo.csproj](VSCodeDemo/TicketDemo.csproj). From the repository root, build the tool and then the demo with instrumentation enabled.
+
+    dotnet build Instrumentation/CSProve.Instrumentation.csproj -c Release
+    dotnet build VSCodeDemo/TicketDemo.csproj -c Release -p:CSProveInstrument=true
+    dotnet VSCodeDemo/bin/Release/net8.0/checked/TicketDemo.dll --checked
+
+The checked copy runs the batch pricing contracts, then catches an automatically generated postcondition failure for Tickets.BrokenPrice(12). Verify the original DLL statically. The checked directory is separate and is refreshed only by an opted-in build. Set CSProveInstrumenterPath to override the tool DLL location. Use matching build configurations for both projects.
+
+Alternatively install the local .NET tool after packing the solution. Put the output DLL in a separate directory alongside copies of the application's dependencies, runtime configuration and deps.json. The application must reference the matching CSProve.Runtime package so its dependency manifest includes the runtime.
+
+    dotnet tool install CSProve.Instrumentation --version 1.4.0-preview.1 --add-source artifacts/packages --tool-path tools-local
+    ./tools-local/csprove-instrument app/MyApp.dll checked/MyApp.dll
+
+Generated checks cover Requires on entry, Ensures on every normal return, and class Invariant on entry and normal exit of public instance methods and on successful constructor return. Exceptions from the original method propagate. A failed exit check does not roll back changes. Matching portable PDBs supply source locations.
+
+The first version supports int, long, bool, direct receiver fields, result, old expressions, one-dimensional int arrays, Length, subscripts, null comparisons, forall, exists, implies and ordinary contract arithmetic and comparisons. Arithmetic uses BigInteger. Quantifiers scan the entire half-open interval to detect undefined reads, even after finding a witness. Keep ranges practical. Array snapshots cost linear time and memory.
+
+The tool targets unsigned single-module .NET 8 IL assemblies. Unsupported predicates and unsupported annotated method shapes such as async methods, generics, by-reference parameters and exception handlers cause CSP200. Loop markers, Modifies and Decreases remain static checks. The runtime does not enforce inherited invariants or instrument calls into other assemblies. Instrument only trusted builds.
+
 ## MiniRattle 1.3
 
 See [the Windows demo, SQLite and MCP guide](Agent.md) for the new features.
@@ -20,7 +67,7 @@ A small C# experiment in verifying contracts on compiled .NET methods. Mono.Ceci
 
 ## Install CSProve 1.3
 
-Install the .NET 8 SDK and put the Z3 executable on PATH. Download the csprove-packages artifact from a successful [verification run](https://github.com/andrei-b/csprove/actions/workflows/verify.yml) and extract its three NuGet packages into a directory named feed. Alternatively, generate the packages from a checkout with Python 3 and the following commands.
+Install the .NET 8 SDK and put the Z3 executable on PATH. Download the csprove-packages artifact from a successful [verification run](https://github.com/andrei-b/csprove/actions/workflows/verify.yml) and extract its NuGet packages into a directory named feed. Alternatively, generate the packages from a checkout with Python 3 and the following commands.
 
     dotnet build MiniRattle.sln -c Release
     python build/pack.py

@@ -159,10 +159,13 @@ internal static class RepairEngine
         var refs = Framework.Value.Concat(new MetadataReference[] {
             MetadataReference.CreateFromFile(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file))!,"MiniRattle.Contracts.dll")),
             MetadataReference.CreateFromFile(Path.GetFullPath(file)) });
-        // A consumer can host the public verification API alongside its contract methods.
-        var api = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file))!, "CSProve.Verification.dll");
-        if (module.AssemblyReferences.Any(r => r.Name == "CSProve.Verification") && File.Exists(api))
-            refs = refs.Append(MetadataReference.CreateFromFile(api));
+        // A consumer can use both public APIs alongside its contract methods.
+        foreach (var name in new[] { "CSProve.Verification", "CSProve.Runtime" })
+        {
+            var api = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file))!, name + ".dll");
+            if (module.AssemblyReferences.Any(r => r.Name == name) && File.Exists(api))
+                refs = refs.Append(MetadataReference.CreateFromFile(api));
+        }
         var compilation = CSharpCompilation.Create("RepairPreview",references:refs,options:options)
             .AddSyntaxTrees(CSharpSyntaxTree.ParseText("global using System;"));
         IEnumerable<(string Rule,string Expression)> choices = replacement==null

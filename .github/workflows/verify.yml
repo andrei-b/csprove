@@ -25,6 +25,8 @@ jobs:
         run: |
           export LD_LIBRARY_PATH="$(python -c 'import pathlib,z3; print(pathlib.Path(z3.__file__).parent / "lib")'):$LD_LIBRARY_PATH"
           python Tests/test_solvers.py --native
+      - name: Test runtime instrumentation
+        run: python Tests/test_instrumentation.py
       - name: Test compiler and build diagnostics
         run: python Tests/test_build.py
       - name: Test MCP and repair

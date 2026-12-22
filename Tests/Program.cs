@@ -299,6 +299,7 @@ Assert(insertion.Status == "FOUND" && insertion.Expected == 0 && insertion.Resul
 Assert(Checker.Find(file, "TieBugs.LateMaximum", 0, true, null).Status == "NOT_FOUND", "Bound is not a proof");
 Assert(Checker.Find(file, "ArrayTests.PastEnd", 0, true, null).Detail.Contains("IndexOutOfRangeException"), "Exception witness");
 Assert(Checker.Find(sampleFile, "Examples.Max", 3, false, null).Status == "NOT_FOUND", "No spurious failure");
+RuntimeTests.Run(Assert);
 Console.WriteLine($"PASS: {count} assertions, {results.Count} methods checked");
 
 

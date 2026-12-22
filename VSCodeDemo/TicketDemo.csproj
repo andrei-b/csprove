@@ -6,5 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Contracts/Contracts.csproj" />
+    <ProjectReference Include="../Runtime/CSProve.Runtime.csproj" />
   </ItemGroup>
+  <Import Project="../build/CSProve.Runtime.targets" />
 </Project>

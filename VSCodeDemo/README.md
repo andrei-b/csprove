@@ -19,3 +19,17 @@ Open BatchPricing.cs and run **CSProve: Verify Method** inside either loop. Use 
 - **LargestDeviation** returns the greatest absolute difference from a target price. The universal condition bounds every deviation. The existential condition prevents an answer larger than every actual deviation. Try changing Math.Max to Math.Min to see the preservation check fail.
 
 Loop failures may describe a hypothetical iteration state. Use Verify Project or Verify Method for these proofs. The bounded counterexample command supports read-only arrays, not mutation.
+
+## Runtime checks
+
+Run the console program to see a postcondition check against a snapshot of the original prices. The final example deliberately calls BrokenPrice(12), catches ContractViolationException and prints the failed expression and source line. Change the comparison in BrokenPrice as described above and rerun. The violation disappears. Runtime checks are explicit calls in Program.cs, separate from the static proofs.
+
+## Automatic checks from attributes
+
+From the repository root, run
+
+    dotnet build Instrumentation/CSProve.Instrumentation.csproj -c Release
+    dotnet build VSCodeDemo/TicketDemo.csproj -c Release -p:CSProveInstrument=true
+    dotnet VSCodeDemo/bin/Release/net8.0/checked/TicketDemo.dll --checked
+
+The checked copy evaluates the existing contracts on the two batch operations. It then calls BrokenPrice(12) directly and catches its generated postcondition failure. The original DLL is unchanged by the instrumentation step. Use the original build for the VS Code proof commands.

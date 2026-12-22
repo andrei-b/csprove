@@ -4,5 +4,6 @@
     <Compile Include="../VSCodeDemo/BatchPricing.cs" Link="BatchPricing.cs" />
     <ProjectReference Include="../Samples/Samples.csproj" />
     <ProjectReference Include="../Verifier/Verifier.csproj" />
+    <ProjectReference Include="../Runtime/CSProve.Runtime.csproj" />
   </ItemGroup>
 </Project>
