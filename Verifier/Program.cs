@@ -3,33 +3,84 @@ using System.Text.Json;
 
 if (args.Length == 0 || args.Contains("--help"))
 {
-    Console.WriteLine("Usage: Verifier assembly.dll [--method Namespace.Type.Method] [--json]");
+    Console.WriteLine("Usage: Verifier assembly.dll [--method Namespace.Type.Method] [--json] [--obligation N] [--infer | --candidate EXPR]");
     return args.Length == 0 ? 2 : 0;
 }
 string? method = null;
-bool json = false, reuse = false;
+int? obligation = null;
+bool json = false, reuse = false, infer = false;
+string? candidate = null;
 for (int i = 1; i < args.Length; i++)
 {
     if (args[i] == "--json") json = true;
+    else if (args[i] == "--infer") infer = true;
+    else if (args[i] == "--candidate" && i+1 < args.Length) candidate = args[++i];
     else if (args[i] == "--method" && i+1 < args.Length) method = args[++i];
+    else if (args[i] == "--obligation" && i+1 < args.Length && int.TryParse(args[++i],out var id) && id > 0)
+    {
+        obligation = id;
+        json = true;
+    }
     else if (args[i] == "--trusted-proof-keys") reuse = true;
     else { Console.Error.WriteLine($"Invalid option: {args[i]}"); return 2; }
 }
 try
 {
-    var reports = Checker.Verify(args[0], method, reuse ? JsonSerializer.Deserialize<HashSet<string>>(Console.ReadLine()!) : null);
+    if (infer || candidate != null)
+    {
+        if (method == null || reuse || obligation != null || (infer && candidate != null))
+            throw new ArgumentException("Select one method and either --infer or --candidate, without proof reuse.");
+        var inference = Checker.Infer(args[0],method,candidate);
+        if (json) Console.WriteLine(JsonSerializer.Serialize(inference,new JsonSerializerOptions { WriteIndented = true }));
+        else
+        {
+            Console.WriteLine($"{inference.Signature}  declared: {inference.DeclaredStatus}");
+            foreach (var pre in inference.Requires) Console.WriteLine($"  requires {pre}");
+            foreach (var field in inference.Modifies) Console.WriteLine($"  modifies {field}");
+            foreach (var c in inference.Candidates)
+            {
+                if (infer && c.Status == "FAILED" &&
+                    !inference.Candidates.Any(other => other.Ensures == c.Ensures && other.AdditionalRequires != null))
+                    continue;
+                string domain = c.AdditionalRequires == null ? "" : $"  [if {c.AdditionalRequires}]";
+                Console.WriteLine($"{c.Status,-8} {c.Ensures}{domain}");
+                if (c.Status != "PROVED")
+                {
+                    Console.WriteLine($"         {c.Detail}");
+                    if (c.Inputs != null) Console.WriteLine($"         inputs {JsonSerializer.Serialize(c.Inputs)}");
+                    if (c.Result != null) Console.WriteLine($"         result {JsonSerializer.Serialize(c.Result)}");
+                    if (c.State != null) Console.WriteLine($"         state {JsonSerializer.Serialize(c.State)}");
+                    if (c.LoopHead != null) Console.WriteLine($"         hypothetical loop head {JsonSerializer.Serialize(c.LoopHead)}");
+                }
+            }
+            if (infer)
+            {
+                int proved = inference.Candidates.Count(c => c.Status == "PROVED");
+                Console.WriteLine($"Review only. {proved} of {inference.Candidates.Count} hypotheses proved. Use --json for all outcomes.");
+            }
+        }
+        if (infer) return 0;
+        return inference.Candidates.Single().Status switch { "PROVED" => 0, "FAILED" => 1, _ => 2 };
+    }
+    var reports = Checker.Verify(args[0], method, reuse ? JsonSerializer.Deserialize<HashSet<string>>(Console.ReadLine()!) : null, obligation);
     if (json) Console.WriteLine(JsonSerializer.Serialize(reports, new JsonSerializerOptions { WriteIndented = true }));
     else foreach (var r in reports)
     {
         Console.WriteLine($"{r.Status,-8} {r.Method}  {r.Detail}");
-        if (r.Values is not null)
+        if (r.Bounds is {} b) Console.WriteLine($"         {b.Parameter}[{b.Index}] with length {b.Length}");
+        if (r.State != null)
+        {
+            Console.WriteLine($"         entry    {JsonSerializer.Serialize(r.State.Entry)}");
+            Console.WriteLine($"         at check {JsonSerializer.Serialize(r.State.AtCheck)}");
+        }
+        if (r.Values is { Count: > 0 } || r.LoopHead != null)
         {
             if (r.LoopHead != null)
             {
-                Console.WriteLine("         hypothetical loop head " + string.Join(", ", r.LoopHead.Select(p => $"{p.Key}={p.Value}")));
+                Console.WriteLine("         hypothetical loop head " + string.Join(", ", r.LoopHead.Select(p => $"{p.Key}={JsonSerializer.Serialize(p.Value)}")));
                 continue;
             }
-            var values = r.Values.Select(p => $"{p.Key}={p.Value}");
+            var values = r.Values!.Select(p => $"{p.Key}={JsonSerializer.Serialize(p.Value)}");
             Console.WriteLine($"         {string.Join(", ", values)}" +
                 (r.ReturnValue is {} n ? $" -> result={n}" : r.Detail.Contains("Exception") ? " -> throws" : ""));
         }

@@ -14,6 +14,11 @@ public sealed record Report(string Method, string Status, string Detail,
     public string[] ParameterTypes { get; init; } = [];
     public string ReturnType { get; init; } = "";
     public Dictionary<string,object>? LoopHead { get; init; }
+    public BasicBlock[] Blocks { get; init; } = [];
+    public int? WitnessId { get; init; }
+    public BoundsWitness? Bounds { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SmtQuery { get; init; }
     public LoopContract[] Loops { get; init; } = [];
     public string[] Obligations { get; init; } = [];
     public string Signature { get; init; } = "";
@@ -21,25 +26,41 @@ public sealed record Report(string Method, string Status, string Detail,
     public string? ProofKey { get; init; }
     public bool Reused { get; init; }
     public string[] Parameters { get; init; } = [];
+    public string[] Modifies { get; init; } = [];
+    public Dictionary<string,string[]> ClassInvariants { get; init; } = [];
+    public StateWitness? State { get; init; }
     public string[] Requires { get; init; } = [];
     public string[] Ensures { get; init; } = [];
 }
 
-public static class Checker
+public static partial class Checker
 {
     const string Requires = "MiniRattle.RequiresAttribute";
+    const string Modifies = "MiniRattle.ModifiesAttribute";
     const string Ensures = "MiniRattle.EnsuresAttribute";
 
-    public static List<Report> Verify(string file, string? filter = null, IReadOnlySet<string>? trustedProofs = null)
+    static ModuleDefinition Open(string file) => ModuleDefinition.ReadModule(file, new ReaderParameters
     {
-        using var module = ModuleDefinition.ReadModule(file, new ReaderParameters
-        {
-            ReadSymbols = true, SymbolReaderProvider = new Mono.Cecil.Cil.DefaultSymbolReaderProvider(false),
-            ThrowIfSymbolsAreNotMatching = false
-        });
+        ReadSymbols = true, SymbolReaderProvider = new Mono.Cecil.Cil.DefaultSymbolReaderProvider(false),
+        ThrowIfSymbolsAreNotMatching = false
+    });
+
+    public static List<Report> Verify(string file, string? filter = null, IReadOnlySet<string>? trustedProofs = null, int? obligation = null)
+    {
+        using var module = Open(file);
+        return Analyze(module,filter,trustedProofs,obligation);
+    }
+
+    // A proposed assertion is private to this one analysis. Dependencies always use their declared contracts.
+    static List<Report> Analyze(ModuleDefinition module, string? filter, IReadOnlySet<string>? trustedProofs = null,
+        int? obligation = null, MethodDefinition? targetMethod = null, Proposal? proposal = null)
+    {
         var registry = module.GetTypes().SelectMany(t => t.Methods)
-            .Where(m => m.CustomAttributes.Any(a => a.AttributeType.FullName is Requires or Ensures))
+            .Where(m => m.CustomAttributes.Any(a => a.AttributeType.FullName is Requires or Ensures or Modifies)
+                || (!m.IsStatic && (m.IsConstructor || m.IsPublic) &&
+                    m.DeclaringType.CustomAttributes.Any(a => a.AttributeType.FullName == "MiniRattle.InvariantAttribute")))
             .ToHashSet();
+        if (targetMethod != null) registry.Add(targetMethod);
         var done = new Dictionary<MethodDefinition, Report>();
         var active = new HashSet<MethodDefinition>();
         static string Name(MethodDefinition m) => $"{m.DeclaringType.FullName}.{m.Name}";
@@ -68,10 +89,13 @@ public static class Checker
             Report report;
             try
             {
-                if (!m.IsStatic || !m.HasBody || m.HasGenericParameters || m.DeclaringType.HasGenericParameters)
-                    throw new Unsupported("Expected non-generic static method");
-                _ = m.ReturnType.MetadataType.Bits();
-                if (m.Parameters.Any(p => string.IsNullOrEmpty(p.Name) || p.Name is "result" or "true" or "false")
+                bool objects = !m.IsStatic || m.Parameters.Any(p => p.ParameterType.MetadataType == MetadataType.Class)
+                    || attributes.Any(a => a.AttributeType.FullName == Modifies);
+                if (!m.HasBody || m.HasGenericParameters || m.DeclaringType.HasGenericParameters)
+                    throw new Unsupported("Expected non-generic method");
+                if (!objects || m.ReturnType.MetadataType is not (MetadataType.Void or MetadataType.Class))
+                    _ = m.ReturnType.MetadataType.Bits();
+                if (m.Parameters.Any(p => string.IsNullOrEmpty(p.Name) || p.Name is "result" or "true" or "false" or "this" or "null")
                     || m.Parameters.Select(p => p.Name).Distinct().Count() != m.Parameters.Count)
                     throw new BadContract("Missing, duplicate or reserved parameter name");
                 string[] Read(string attr) => attributes.Where(a => a.AttributeType.FullName == attr)
@@ -80,21 +104,46 @@ public static class Checker
 
                 pre = Read(Requires);
                 post = Read(Ensures);
-                if (post.Length == 0) throw new BadContract("Missing Ensures");
+                if (m == targetMethod && proposal != null)
+                {
+                    if (proposal.Guard != null) pre = [.. pre, proposal.Guard];
+                    post = [proposal.Predicate];
+                }
+                if (post.Length == 0 && !objects) throw new BadContract("Missing Ensures");
                 loops = ControlFlowGraph.Discover(m);
+                var specs = pre.Concat(post).Concat(loops.SelectMany(l => l.Contract.Invariants)).ToArray();
+                bool extended = m.Parameters.Any(p => p.ParameterType.IsArray) ||
+                    specs.Any(x => System.Text.RegularExpressions.Regex.IsMatch(x, @"\b(forall|exists|factorial)\s*\("));
+                if (!objects && extended && (m.ReturnType.MetadataType != MetadataType.Int32 ||
+                    m.Parameters.Any(p => p.ParameterType.MetadataType != MetadataType.Int32 &&
+                        p.ParameterType is not ArrayType { IsVector:true, ElementType.MetadataType: MetadataType.Int32 }) ||
+                    m.Body.Variables.Any(v => v.VariableType.MetadataType is not (MetadataType.Int32 or MetadataType.Boolean))))
+                    throw new Unsupported("Extended contracts require int and read-only int[] arguments and an int result");
                 Report Check(bool integer)
                 {
-                    f = new Formula { Integer = integer };
+                    f = new Formula { Integer = integer, Extended = extended };
                     var names = m.Parameters.ToDictionary(p => p.Name, p => $"a{p.Index}");
                     foreach (var p in m.Parameters) f.Input(names[p.Name], p.ParameterType.MetadataType);
-                    var env = integer ? names.ToDictionary(x => x.Key,x => new Term(x.Value,-1)) : m.Environment(names);
+                    var env = integer ? m.Parameters.ToDictionary(p => p.Name,p => new Term(names[p.Name],p.ParameterType.IsArray ? -2 : -1)) : m.Environment(names);
                     foreach (string spec in pre) f.Assume(Specification.Parse(spec, env, integer));
                     new Interpreter(m, f, names, post, Resolve, loops).Run();
                     return f.Solve(name, m, names, trustedProofs);
                 }
                 // A proof over integers is sufficient only if every reachable arithmetic result fits.
                 // Any failure, unsupported instruction or timeout falls back to the bit-vector model.
-                if (loops.Any(l => l.Contract.Invariants.Any(i => i.Contains('*'))) &&
+                if (objects)
+                {
+                    if (loops.Count > 0 || extended) throw new Unsupported("Object methods cannot mix loops, arrays or quantifiers yet");
+                    var names = m.Parameters.ToDictionary(p => p.Name,p => $"a{p.Index}");
+                    f.Heap = new SymbolicHeap(m,f,names);
+                    if (post.Length == 0 && !f.Heap.Invariants.Values.Any(x => x.Length != 0) && f.Heap.Modifies.Length == 0)
+                        throw new BadContract("Missing object contract");
+                    f.Heap.Enter(pre);
+                    new Interpreter(m,f,names,post,Resolve,loops).Run();
+                    report = f.Solve(name,m,names,trustedProofs);
+                }
+                else if (extended) report = Check(true);
+                else if (loops.Any(l => l.Contract.Invariants.Any(i => i.Contains('*'))) &&
                     m.ReturnType.MetadataType == MetadataType.Int32 &&
                     m.Parameters.All(p => p.ParameterType.MetadataType == MetadataType.Int32) &&
                     m.Body.Variables.All(v => v.VariableType.MetadataType is MetadataType.Int32 or MetadataType.Boolean))
@@ -109,6 +158,12 @@ public static class Checker
             active.Remove(m);
             return done[m] = report with
             {
+                Modifies = f.Heap?.Modifies ?? [],
+                ClassInvariants = f.Heap?.Invariants ?? [],
+                Blocks = ControlFlowGraph.Blocks(m),
+                WitnessId = f.WitnessId,
+                Bounds = f.Bounds,
+                SmtQuery = f.Query(obligation),
                 Loops = loops.Select(l => l.Contract).ToArray(),
                 Obligations = f.Checks.Select(c => c.Message).ToArray(),
                 ParameterTypes = m.Parameters.Select(p => p.ParameterType.FullName).ToArray(),

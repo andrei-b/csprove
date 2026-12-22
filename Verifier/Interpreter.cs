@@ -13,13 +13,14 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         internal string[] Args = args;
         internal string?[] Locals = locals;
         internal List<string> Stack = [];
+        internal Dictionary<string,string> Fields = [];
         internal bool Abstract;
         internal Loop? Active;
         internal Term Rank;
         internal Dictionary<string,HeadValue>? Head;
         internal string Path = "true";
         internal State Fork(Instruction target, string path) =>
-            new(target, [.. Args], [.. Locals]) { Stack = [.. Stack], Path = path, Abstract = Abstract, Active = Active, Rank = Rank, Head = Head };
+            new(target, [.. Args], [.. Locals]) { Fields = new(Fields), Stack = [.. Stack], Path = path, Abstract = Abstract, Active = Active, Rank = Rank, Head = Head };
 
         internal string Pop()
         {
@@ -31,7 +32,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
     }
 
     Term AsTerm(MetadataType type, string x) => !formula.Integer ? type.Spec(x) :
-        type == MetadataType.Boolean ? new($"(= {x} 1)",0) : new(x,-1);
+        type == MetadataType.Array ? new(x,-2) : type == MetadataType.Boolean ? new($"(= {x} 1)",0) : new(x,-1);
     Term Zero => formula.Integer ? new("0",-1) : new(Literal(0));
     readonly Stack<State> work = new();
     int steps;
@@ -43,12 +44,16 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         var locals = new string?[body.Variables.Count];
         foreach (var v in body.Variables)
         {
-            int width = v.VariableType.MetadataType.StackWidth();
+            int width = formula.Heap != null && v.VariableType.MetadataType == MetadataType.Class
+                ? 32 : v.VariableType.MetadataType.StackWidth();
             if (body.InitLocals) locals[v.Index] = width == 64 ? "#x0000000000000000" : Zero.Text;
         }
-        work.Push(new(body.Instructions.First(), method.Parameters.Select(p => inputs[p.Name]).ToArray(), locals));
+        var args = method.Parameters.Select(p => inputs[p.Name]).ToList();
+        if (!method.IsStatic) args.Insert(0,"self");
+        work.Push(new(body.Instructions.First(),args.ToArray(),locals) { Fields = formula.Heap?.Initial ?? [] });
         while (work.TryPop(out State? s))
         {
+            if (formula.Heap != null) formula.Heap.Current = s.Fields;
             while (true)
             {
                 if (++steps > 4096) throw new Unsupported("Path exploration limit exceeded");
@@ -67,6 +72,16 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
                 s.Pc = i.Next;
                 if (i.OpCode.Code == Code.Ret)
                 {
+                    if (formula.Heap is {} heap)
+                    {
+                        bool returns = method.ReturnType.MetadataType != MetadataType.Void;
+                        if (s.Stack.Count != (returns ? 1 : 0)) throw new Unsupported("Invalid object return stack");
+                        string? output = returns ? Store(s.Pop(),method.ReturnType.MetadataType) : null;
+                        if (output != null && method.ReturnType.MetadataType == MetadataType.Class)
+                            output = formula.Bind(output);
+                        heap.Exit(s.Path,$"IL_{i.Offset:x4}",output,ensures);
+                        break;
+                    }
                     if (s.Stack.Count != 1) throw new Unsupported("Invalid return stack");
                     string value = Store(s.Pop(), method.ReturnType.MetadataType);
                     // Contracts refer to the entry arguments, even after starg.
@@ -104,9 +119,12 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         foreach (string inv in loop.Contract.Invariants)
             formula.Check(state.Path, $"(not {Specification.Parse(inv,env,formula.Integer)})",
                 $"{label} {(back ? "preservation" : "initialization")}: {inv}", null, state.Abstract);
+        Term Measure() => Specification.Read(loop.Contract.Decreases,env,integer:formula.Integer,
+            requireDefined: ok => formula.Check(state.Path,$"(not {ok})",
+                $"{label} termination: undefined measure {loop.Contract.Decreases}",null,true));
         if (back)
         {
-            var next = Specification.Read(loop.Contract.Decreases,env,integer:formula.Integer);
+            var next = Measure();
             formula.Check(state.Path, Term.Binary(">=", next, state.Rank).Predicate(),
                 $"{label} termination: no strict decrease in {loop.Contract.Decreases}", null, true);
             return true;
@@ -127,7 +145,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         foreach (string inv in loop.Contract.Invariants)
             state.Path = formula.Bind($"(and {state.Path} {Specification.Parse(inv,env,formula.Integer)})",true);
         // Keep the arbitrary induction state separate from the concrete entry arguments.
-        if (!formula.Integer)
+        if (!formula.Integer || formula.Extended)
         {
             var snapshot = new Dictionary<string,HeadValue>();
             foreach (var (name,slot) in loop.Names)
@@ -137,17 +155,20 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
                     snapshot[name] = new(formula.Bind(local,width:t.StackWidth()), t);
                 }
             foreach (var p in method.Parameters)
-                snapshot[p.Name] = new(state.Args[p.Index],p.ParameterType.MetadataType);
+                if (!p.ParameterType.IsArray) snapshot[p.Name] = new(state.Args[p.Index],p.ParameterType.MetadataType);
             formula.Head = state.Head = snapshot;
         }
         state.Active = loop;
         state.Abstract = true;
-        state.Rank = Specification.Read(loop.Contract.Decreases,env,integer:formula.Integer);
+        state.Rank = Measure();
         return false;
     }
 
     string Store(string x, MetadataType type)
     {
+        // Preserve the root symbol for reference locals and reassigned parameters.
+        if (formula.Heap != null && type == MetadataType.Class) return x;
+        if (type == MetadataType.Array) throw new Unsupported("Array reassignment");
         if (formula.Integer)
             return formula.Bind(type == MetadataType.Boolean ? $"(mod {x} 2)" : x);
         if (formula.Width(x) != type.StackWidth()) throw new Unsupported("Stack width mismatch");
@@ -193,6 +214,11 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
             if (formula.Integer)
             {
                 if (unsigned) throw new Unsupported("Unsigned arithmetic");
+                if (operation == "bvsdiv" && b == "2")
+                {
+                    Push(formula.Bind($"(ite (>= {a} 0) (div {a} 2) (- (div (- {a}) 2)))"));
+                    return;
+                }
                 string v = formula.Bind(Arithmetic(operation, new(a,-1), new(b,-1)).Text);
                 Trap($"(or (< {v} (- 2147483648)) (> {v} 2147483647))", "Int32 range");
                 Push(v);
@@ -228,17 +254,37 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         string IsZero(string cmp)
         {
             string x = s.Pop();
+            if (formula.Arrays.Contains(x)) return $"({cmp} {x}len (- 1))";
             if (formula.Integer) return $"({cmp} {x} 0)";
             return $"({cmp} {x} (_ bv0 {formula.Width(x)}))";
         }
 
         switch (op)
         {
+            case Code.Ldnull when formula.Heap != null:
+                Push(Literal(0)); break;
+            case Code.Ldfld: case Code.Stfld:
+            {
+                if (formula.Heap == null || i.Operand is not FieldDefinition field)
+                    throw new Unsupported("Expected same-module instance field");
+                var write = op == Code.Stfld ? s.Pop() : null;
+                string read = formula.Heap.Access(s.Pop(),field,write,where,ref s.Path);
+                if (write == null) Push(read);
+                break;
+            }
             case Code.Call:
             {
+                if (formula.Heap != null)
+                {
+                    if (method.IsConstructor && i.Operand is MethodReference ctor &&
+                        ctor.FullName == "System.Void System.Object::.ctor()" && s.Pop() == "self") break;
+                    throw new Unsupported("Object calls require a heap effect summary");
+                }
                 if (formula.Integer) throw new Unsupported("Call");
                 var contract = resolve((MethodReference)i.Operand);
                 var target = (MethodDefinition)i.Operand;
+                if (!target.IsStatic || target.Parameters.Any(p => p.ParameterType.MetadataType == MetadataType.Class))
+                    throw new Unsupported("Object calls require a heap effect summary");
                 var env = new Dictionary<string,Term>();
                 foreach (var parameter in target.Parameters.Reverse())
                 {
@@ -261,11 +307,32 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
                 Push(result);
                 break;
             }
+            case Code.Ldlen:
+            case Code.Ldelem_I4:
+            {
+                string? index = op == Code.Ldelem_I4 ? s.Pop() : null;
+                string array = s.Pop();
+                if (!formula.Arrays.Contains(array)) throw new Unsupported("Expected int[] argument");
+                Trap($"(< {array}len 0)", "NullReferenceException");
+                if (index == null)
+                {
+                    if (s.Pc?.OpCode.Code != Code.Conv_I4) throw new Unsupported("Expected int array length");
+                    s.Pc = s.Pc.Next;
+                    Push($"{array}len");
+                }
+                else
+                {
+                    formula.Reads.Add(formula.Checks.Count+1,(array,formula.Bind(index)));
+                    Trap($"(or (< {index} 0) (>= {index} {array}len))", "IndexOutOfRangeException");
+                    Push(formula.Bind($"({array}at {index})"));
+                }
+                break;
+            }
             case Code.Nop: break;
             case Code.Ldarg_0: case Code.Ldarg_1: case Code.Ldarg_2: case Code.Ldarg_3:
                 Push(s.Args[op - Code.Ldarg_0]); break;
-            case Code.Ldarg: case Code.Ldarg_S: Push(s.Args[((ParameterDefinition)i.Operand).Index]); break;
-            case Code.Starg: case Code.Starg_S: var p = (ParameterDefinition)i.Operand; s.Args[p.Index] = Store(s.Pop(), p.ParameterType.MetadataType); break;
+            case Code.Ldarg: case Code.Ldarg_S: Push(s.Args[((ParameterDefinition)i.Operand).Index + (method.IsStatic ? 0 : 1)]); break;
+            case Code.Starg: case Code.Starg_S: var p = (ParameterDefinition)i.Operand; s.Args[p.Index + (method.IsStatic ? 0 : 1)] = Store(s.Pop(), p.ParameterType.MetadataType); break;
             case Code.Ldloc_0: case Code.Ldloc_1: case Code.Ldloc_2: case Code.Ldloc_3:
                 Local(op - Code.Ldloc_0); break;
             case Code.Ldloc: case Code.Ldloc_S: Local(((VariableDefinition)i.Operand).Index); break;

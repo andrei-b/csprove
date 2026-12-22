@@ -10,7 +10,8 @@ void Assert(bool condition, string label)
 var samples = Checker.Verify(typeof(Examples).Assembly.Location);
 string file = typeof(Fixtures).Assembly.Location;
 var fixtures = Checker.Verify(file);
-var results = samples.Concat(fixtures).ToDictionary(r => r.Method.Split('.').Last());
+var results = samples.Concat(fixtures).ToDictionary(r => r.Method.EndsWith("..ctor")
+    ? r.Method : r.Method.Split('.').Last());
 void Expect(string status, string methods)
 {
     foreach (string method in methods.Split(' '))
@@ -59,7 +60,63 @@ Assert(results["Sum"].Loops.Single().Invariants.Length == 2, "Discover named loc
 Assert(results["Sequential"].Loops.Length == 2, "Two loops");
 Assert(results["Sum"].Obligations.Count(x => x.Contains("Int32 range")) == 2, "Integer safety checks");
 Assert(Loops.Sum(0) == 0 && Loops.Sum(10000) == 50005000, "Sum endpoints");
-Assert(results.Count == 94, "Only annotated methods");
+Expect("PROVED", "Factorial LinearSearch BinarySearch Maximum ReadAt EmptyRange");
+Expect("FAILED", "PastEnd BeforeStart MissingNullCheck FirstAsMax NotMember InvalidContractRead MissedMatch UnsortedBinary");
+Expect("INVALID", "BadPredicate");
+Expect("UNKNOWN", "Writes");
+Assert(results["PastEnd"].Bounds == new BoundsWitness("a",2,2), "Upper bound witness");
+Assert(results["BeforeStart"].Bounds?.Index == -1, "Negative index witness");
+Assert(results["MissingNullCheck"].Values!["a"] == null, "Null witness");
+var wrong = (ArrayWitness)results["FirstAsMax"].Values!["a"];
+Assert(!wrong.Truncated && wrong.Prefix.Max() != ArrayTests.FirstAsMax(wrong.Prefix), "Array model replay");
+Assert(results["BinarySearch"].Blocks.Any(b => b.Successors.Any(t => t < b.Start)), "Loop CFG");
+Assert(results["Maximum"].Obligations.Any(o => o.Contains("IndexOutOfRangeException")), "Bounds checks");
+Assert(results["Maximum"].Obligations.Any(o => o.Contains("exists(")), "Membership checks");
+Assert(Algorithms.Factorial(0)==1 && Algorithms.Factorial(12)==479001600, "Factorial limits");
+int[] values = [int.MinValue,-7,-7,0,int.MaxValue];
+Assert(Algorithms.LinearSearch(values,-7)==1 && Algorithms.LinearSearch([],3)==-1, "First occurrence and empty input");
+Assert(Algorithms.Maximum(values)==int.MaxValue && Algorithms.Maximum([-9,-12])==-9, "Extreme and negative maxima");
+Assert(Algorithms.BinarySearch([],0)==-1 && Algorithms.BinarySearch(values,2)==-1, "Absent keys");
+foreach (int key in values) Assert(values[Algorithms.BinarySearch(values,key)]==key, "Binary search member");
+Expect("FAILED", "LargeBounds WrongFactorial WrongMaximum");
+Assert(results["WrongMaximum"].Detail.Contains("initialization"), "Cannot assume membership of an empty prefix");
+Assert(results["LargeBounds"].Values!["a"] is ArrayWitness { Length:20, Truncated:true, Prefix.Length:16 }, "Limit array display");
+Expect("PROVED", "Robot..ctor ConsumeEnergy StartCharging TryMove Reserve GetOwner Release Transfer ChargeAlias");
+Expect("PROVED", "ReadLevel Separate SafeRead TemporarilyInvalid");
+Expect("FAILED", "Meter..ctor Underflow UndeclaredWrite RestoredWrite WrongDelta BadBranch AliasBug WrongObject NullRead WrongIdentity");
+Expect("INVALID", "TypoField OldInRequires ContradictsInvariant");
+Expect("UNKNOWN", "ObjectCall NegativeLoop");
+Assert(results["Meter..ctor"].Detail.Contains("invariant"), "Constructor must establish invariants");
+Assert(results["Underflow"].Detail.Contains("invariant"), "Invariant failure");
+Assert(results["UndeclaredWrite"].Detail.Contains("outside Modifies"), "Undeclared write");
+Assert(results["RestoredWrite"].Detail.Contains("outside Modifies"), "Temporary write");
+Assert(results["WrongObject"].Detail.Contains("outside Modifies"), "Write permission checks identity");
+Assert(results["NullRead"].Detail.Contains("NullReferenceException"), "Null dereference");
+Assert(results["BadBranch"].Values!["drain"] is true, "Failing branch witness");
+Assert(results["ConsumeEnergy"].Modifies.SequenceEqual(new[]{"this.Battery"}), "Normalized effects");
+Assert(results["Reserve"].ClassInvariants["robot"].Length == 3, "Argument invariants");
+var aliased = results["AliasBug"].State!;
+Assert(aliased.Entry["this"]!.Identity == aliased.Entry["other"]!.Identity, "Same object witness");
+Assert((int)aliased.AtCheck["this"]!.Fields["Level"] == 100, "Aliased state updated");
+var delta = results["WrongDelta"].State!;
+var meter = new Meter((int)delta.Entry["this"]!.Fields["Level"]);
+meter.WrongDelta();
+Assert((int)delta.AtCheck["this"]!.Fields["Level"] == meter.Level, "State replay");
+var source = new Robot(20);
+var target = new Robot(70);
+Fleet.Transfer(source,target);
+Assert(source.Battery == 19 && target.Battery == 71, "Energy transfer");
+var station = new Station();
+station.Reserve(source);
+Assert(ReferenceEquals(station.Owner,source) && station.Reserved, "Reference identity");
+station.Release();
+Assert(station.Owner == null && !station.Reserved, "Release");
+Expect("PROVED", "Station..ctor Gauge..ctor CurrentReading");
+Expect("FAILED", "Uninitialized..ctor SilentWrite");
+Assert(results["SilentWrite"].Detail.Contains("outside Modifies"), "Default empty frame");
+Assert(results["Uninitialized..ctor"].Detail.Contains("invariant"), "Implicit constructor check");
+Assert(results["WrongIdentity"].ReturnValue is 0u, "Null identity witness");
+Assert(results.Count == 146, "Contract and invariant method discovery");
 var counter = results["BrokenCounter"];
 Assert((ulong)counter.Values!["n"] == ulong.MaxValue && (ulong)counter.ReturnValue! == Typed.BrokenCounter(ulong.MaxValue), "Unsigned 64 replay");
 var inc = results["BrokenIncrement64"];
@@ -128,6 +185,7 @@ using (var copy = Mono.Cecil.ModuleDefinition.ReadModule(typeof(Calls).Assembly.
         Assert(ModifiedCaller().Reused, "Unchanged interface");
         Assert(Checker.Verify(temp, "Loops.Count").Single().Status == "PROVED", "Explicit binding without symbols");
         Assert(Checker.Verify(temp, "Loops.Sum").Single().Status == "UNKNOWN", "No guessing stripped local names");
+        Assert(Checker.Verify(temp, "Algorithms.BinarySearch").Single().Status == "PROVED", "Binary search without symbols");
         var clause = max.CustomAttributes.First(a => a.AttributeType.Name == "EnsuresAttribute");
         var original = clause.ConstructorArguments[0];
         clause.ConstructorArguments[0] = new(original.Type, "true");
@@ -141,7 +199,36 @@ using (var copy = Mono.Cecil.ModuleDefinition.ReadModule(typeof(Calls).Assembly.
     }
     finally { File.Delete(temp); }
 }
-Console.WriteLine($"PASS: {count} assertions, {results.Count} annotated methods");
+// Inference must never promote a hypothesis into the declared registry or depend on a sibling proposal.
+string sampleFile = typeof(Discovery).Assembly.Location;
+Inference Discover(string name, string? expression = null) => Checker.Infer(sampleFile, name, expression);
+bool Found(Inference r, string property, string? guard = null) =>
+    r.Candidates.Any(c => c.Status == "PROVED" && c.Ensures == property && c.AdditionalRequires == guard);
+var larger = Discover("Discovery.Larger");
+Assert(larger.DeclaredStatus == "UNANNOTATED" && Found(larger,"result >= a") && Found(larger,"result >= b")
+    && Found(larger,"result == a || result == b"), "Infer maximum");
+Assert(!Found(larger,"result == a") && !Found(larger,"result == b"), "Reject conflicting hypotheses");
+var clamp = Discover("Discovery.Clamp");
+Assert(Found(clamp,"lo <= result && result <= hi","lo <= hi"), "Conditional interval");
+Assert(!Found(clamp,"lo <= result && result <= hi"), "No hidden domain restriction");
+var badClamp = clamp.Candidates.Single(c => c.Ensures=="lo <= result && result <= hi" && c.AdditionalRequires==null);
+Assert(badClamp.Status=="FAILED" && (int)badClamp.Inputs!["lo"] > (int)badClamp.Inputs["hi"], "Reversed bounds witness");
+Assert(Found(Discover("Discovery.Toggle"),"result == !enabled"), "Boolean discovery");
+Assert(Found(Discover("Discovery.Magnitude"),"result >= 0","x != int.MinValue"), "Absolute value guard");
+Assert(Found(Discover("Discovery.Size"),"result == items.Length","items != null"), "Array guard");
+Assert(Found(Discover("Robot.ConsumeEnergy"),"this.Battery == old(this.Battery) - amount"), "State change");
+var scaled = Discover("Discovery.Scale");
+Assert(scaled.Candidates.Any(c => c.Ensures == "result == (3 * x) + 7" && c.AdditionalRequires!=null &&
+    c.Status=="PROVED"), "Inferred arithmetic from CIL");
+var brokenContract = Discover("Examples.BrokenAdd");
+Assert(brokenContract.DeclaredStatus=="FAILED" && brokenContract.Candidates.All(c => c.AdditionalRequires==null),
+    "No automatic strengthening of handwritten preconditions");
+Assert(Discover("Discovery.Larger","result == missing").Candidates.Single().Status=="INVALID", "Invalid proposal");
+Assert(Checker.Infer(file,"Fixtures.Vacuous","true").Candidates.Single().Status=="INVALID", "No vacuous proof");
+Assert(Checker.Infer(file,"Fixtures.Loop","true").Candidates.Single().Status=="UNKNOWN", "No unsupported proof");
+Assert(Checker.Verify(sampleFile,"Discovery.Larger").Count==0, "Inference is isolated");
+Assert(Checker.Verify(sampleFile,"Examples.BrokenAdd").Single().Status=="FAILED", "Original failure preserved");
+Console.WriteLine($"PASS: {count} assertions, {results.Count} methods checked");
 
 
 

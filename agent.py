@@ -27,8 +27,15 @@ DEFAULT = ROOT / "Samples/bin/Release/net8.0/Samples.dll"
 TOOLS = {
     "verify_changes": "Scan the configured assembly. Reuse unchanged proofs and summarize outcomes.",
     "verify_method": "Check a method and its dependencies from scratch and return its report.",
+    "infer_contract": "Generate and independently verify suggested postconditions for one method. No source changes.",
+    "get_inferred": "Read stored template suggestions for the current build without running the verifier.",
+    "check_candidate": "Check a submitted postcondition under the original requirements without changing contracts.",
     "get_contract": "Read the current build's contract and verification status.",
-    "get_invariants": "Read loop headers, invariant predicates and termination measures.",
+    "get_invariants": "Read class invariants, loop predicates and termination measures.",
+    "get_effects": "Read the write frame, class invariants and recorded field checks.",
+    "get_control_flow": "Read basic blocks and loop contracts using CIL offsets.",
+    "get_obligation": "Recheck one 1-based obligation ID and return its SMT-LIB query and solver result.",
+    "list_counterexamples": "List recorded concrete and potential witnesses for the current build.",
     "get_obligations": "Read generated proof obligation descriptions and the method verdict.",
     "get_dependencies": "Read direct calls encountered during verification.",
     "get_counterexample": "Read the recorded failure or possible witness and its status.",
@@ -50,6 +57,9 @@ class Index:
         self.target = assembly.resolve(strict=True)
         self.db = sqlite3.connect(database, timeout=15)
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS inference(
+              build TEXT, engine TEXT, signature TEXT, method TEXT, origin TEXT,
+              expression TEXT, report TEXT, PRIMARY KEY(build,engine,signature,origin,expression));
             CREATE TABLE IF NOT EXISTS verification(
               build TEXT, engine TEXT, signature TEXT, method TEXT, status TEXT,
               proof TEXT, report TEXT, PRIMARY KEY(build,engine,signature));
@@ -57,6 +67,10 @@ class Index:
             CREATE VIEW IF NOT EXISTS contracts AS
               SELECT build,engine,signature,status,json_extract(report,'$.Requires') AS pre,
               json_extract(report,'$.Ensures') AS post FROM verification;
+            CREATE VIEW IF NOT EXISTS effects AS
+              SELECT build,engine,signature,status,json_extract(report,'$.Modifies') AS modifies,
+              json_extract(report,'$.ClassInvariants') AS invariants FROM verification
+              WHERE json_type(report,'$.ClassInvariants')='object';
             CREATE VIEW IF NOT EXISTS dependencies AS
               SELECT build,engine,signature,d.value AS callee FROM verification,
               json_each(report,'$.Dependencies') d;
@@ -65,16 +79,25 @@ class Index:
               WHERE json_type(report,'$.Inputs')='object';
         """)
 
-    def verify(self, method=None, fresh=False):
+    def verify(self, method=None, fresh=False, obligation=None, infer=False, candidate=None):
         build, version = build_id(self.target), engine()
-        keys = [] if fresh else [x[0] for x in self.db.execute(
+        proposing = infer or candidate is not None
+        keys = [] if fresh or proposing else [x[0] for x in self.db.execute(
             "SELECT DISTINCT proof FROM verification WHERE engine=? AND status='PROVED' AND proof IS NOT NULL", (version,))]
         env = dict(os.environ, DOTNET_ROOT=str(DOTNET.parent), DOTNET_NOLOGO="1",
                    DOTNET_CLI_HOME=str(ROOT / "tools/home"), DOTNET_CLI_TELEMETRY_OPTOUT="1",
                    PATH=str(Z3.parent) + os.pathsep + os.environ.get("PATH",""))
-        cmd = [DOTNET, BIN / "Verifier.dll", self.target, "--json", "--trusted-proof-keys"]
+        cmd = [DOTNET, BIN / "Verifier.dll", self.target, "--json"]
+        if infer:
+            cmd.append("--infer")
+        elif candidate is not None:
+            cmd.extend(["--candidate",candidate])
+        else:
+            cmd.append("--trusted-proof-keys")
         if method:
             cmd.extend(["--method", method])
+        if obligation is not None:
+            cmd.extend(["--obligation",str(obligation)])
         proc = subprocess.run(cmd, input=json.dumps(keys), text=True, encoding="utf-8",
                               capture_output=True, env=env, cwd=ROOT, timeout=300)
         if proc.returncode not in (0,1,2) or not proc.stdout.strip():
@@ -84,6 +107,25 @@ class Index:
             raise ValueError("No matching annotated method")
         if (build, version) != (build_id(self.target), engine()):
             raise RuntimeError("Build changed during verification. Retry.")
+        if proposing:
+            # Keep candidate reports out of the proof cache and all handwritten-contract views.
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO inference VALUES(?,?,?,?,?,?,?)",
+                    (build,version,reports["Signature"],reports["Method"],reports["Origin"],
+                     candidate or "", json.dumps(reports)))
+            return reports
+        if obligation is not None:
+            if len(reports)!=1 or not reports[0].get("SmtQuery"):
+                raise ValueError("Select one signature and an available 1-based obligation ID")
+            report = reports[0]
+            query = report["SmtQuery"]
+            # Only execute the freshly generated query, never client text or cached SQL data.
+            out = subprocess.run([Z3,"-in","-smt2"],input=query,text=True,capture_output=True,timeout=20,env=env)
+            result = out.stdout.strip()
+            if out.returncode or result not in ("sat","unsat","unknown"):
+                raise RuntimeError("Single obligation solver error")
+            return dict(signature=report["Signature"],methodStatus=report["Status"],id=obligation,
+                        description=report["Obligations"][obligation-1],solver=result,smt=query)
         with self.db:
             self.db.executemany("INSERT OR REPLACE INTO verification VALUES(?,?,?,?,?,?,?)",
                 [(build, version, r["Signature"], r["Method"], r["Status"], r["ProofKey"], json.dumps(r))
@@ -99,9 +141,34 @@ class Index:
             raise ValueError("Invalid tool or arguments")
         if tool == "verify_changes" and not args:
             return self.verify()
+        if tool == "list_counterexamples" and not args:
+            rows = self.db.execute("""SELECT report FROM counterexamples WHERE build=? AND engine=?
+                ORDER BY signature""",(build_id(self.target),engine()))
+            return [{k:r[k] for k in ("Signature","Status","Detail","WitnessId","Bounds")}
+                    for r in (json.loads(row[0]) for row in rows)]
         method = args.get("method")
-        if tool == "verify_changes" or set(args)!={"method"} or not isinstance(method,str) or not method.strip():
+        if tool == "check_candidate":
+            expr = args.get("ensures")
+            if (set(args)!={"method","ensures"} or not isinstance(method,str) or not method.strip()
+                or not isinstance(expr,str) or not expr.strip() or len(expr)>2048 or "\0" in expr):
+                raise ValueError("Expected method and a postcondition of 1 to 2048 characters")
+            return self.verify(method,candidate=expr)
+        if tool == "get_obligation":
+            n = args.get("id")
+            if set(args)!={"method","id"} or type(n) is not int or not 1<=n<=512 or not isinstance(method,str) or not method.strip():
+                raise ValueError("Expected method and integer id from 1 to 512")
+            return self.verify(method, fresh=True, obligation=n)
+        if tool in ("verify_changes","list_counterexamples") or set(args)!={"method"} or not isinstance(method,str) or not method.strip():
             raise ValueError("Expected one method name or signature")
+        if tool == "infer_contract":
+            return self.verify(method,infer=True)
+        if tool == "get_inferred":
+            rows=self.db.execute("""SELECT report FROM inference WHERE build=? AND engine=?
+                AND origin='templates' AND (method=? OR signature=?)""",
+                (build_id(self.target),engine(),method,method)).fetchall()
+            if len(rows)!=1:
+                raise ValueError("Run infer_contract for one unique method or select its full signature")
+            return json.loads(rows[0][0])
         if tool == "verify_method":
             return self.verify(method, fresh=True)
         rows = self.db.execute("""SELECT report FROM verification WHERE build=? AND engine=?
@@ -109,11 +176,21 @@ class Index:
              (build_id(self.target), engine(), method, method)).fetchall()
         if not rows:
             raise ValueError("No current report. Run verify_method or verify_changes.")
-        fields = {"get_contract":["Parameters","ParameterTypes","ReturnType","Requires","Ensures"],
-                  "get_invariants":["Loops"], "get_obligations":["Obligations"],
-                  "get_dependencies":["Dependencies"], "get_counterexample":["ParameterTypes","ReturnType","Inputs","Result","LoopHead"]}[tool]
+        fields = {"get_contract":["Parameters","ParameterTypes","ReturnType","Requires","Ensures","Modifies","ClassInvariants"],
+                  "get_invariants":["Loops","ClassInvariants"],
+                  "get_effects":["Modifies","ClassInvariants","Obligations"], "get_obligations":["Obligations","WitnessId"],
+                  "get_control_flow":["Blocks","Loops"],
+                  "get_dependencies":["Dependencies"], "get_counterexample":["ParameterTypes","ReturnType","Inputs","Result","LoopHead","Bounds","WitnessId","State"]}[tool]
         return [{k:r[k] for k in ["Signature","Status","Detail"]+fields}
                 for r in map(lambda row: json.loads(row[0]), rows)]
+
+def schema(name):
+    fields = {} if name in ("verify_changes","list_counterexamples") else {"method":{"type":"string"}}
+    if name == "check_candidate":
+        fields["ensures"] = dict(type="string",minLength=1,maxLength=2048)
+    if name == "get_obligation":
+        fields["id"] = dict(type="integer",minimum=1,maximum=512)
+    return dict(type="object",properties=fields,required=list(fields),additionalProperties=False)
 
 def serve(index):
     versions = ["2025-11-25","2025-06-18","2025-03-26","2024-11-05"]
@@ -130,13 +207,11 @@ def serve(index):
             if action == "initialize":
                 v = p.get("protocolVersion")
                 reply["result"] = dict(protocolVersion=v if v in versions else versions[0],
-                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"0.4.0"})
+                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"0.7.0"})
             elif action == "ping":
                 reply["result"] = {}
             elif action == "tools/list":
-                reply["result"] = {"tools":[dict(name=n,description=d,inputSchema=dict(type="object",
-                    properties={} if n=="verify_changes" else {"method":{"type":"string"}},
-                    required=[] if n=="verify_changes" else ["method"],additionalProperties=False))
+                reply["result"] = {"tools":[dict(name=n,description=d,inputSchema=schema(n))
                     for n,d in TOOLS.items()]}
             elif action == "tools/call":
                 try:
@@ -155,6 +230,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=["serve","fresh",*TOOLS])
     parser.add_argument("method", nargs="?")
+    parser.add_argument("--id",type=int)
+    parser.add_argument("--ensures")
     parser.add_argument("--assembly",type=Path,default=DEFAULT)
     parser.add_argument("--database",type=Path,default=ROOT / "contracts.sqlite")
     opts = parser.parse_args()
@@ -162,6 +239,10 @@ if __name__ == "__main__":
     if opts.operation=="serve":
         serve(index)
     else:
-        data = index.verify(fresh=True) if opts.operation=="fresh" else index.call(
-            opts.operation, {"method":opts.method} if opts.method else {})
+        args = {"method":opts.method} if opts.method else {}
+        if opts.ensures is not None:
+            args["ensures"] = opts.ensures
+        if opts.id is not None:
+            args["id"] = opts.id
+        data = index.verify(fresh=True) if opts.operation=="fresh" else index.call(opts.operation,args)
         print(json.dumps(data,indent=2))

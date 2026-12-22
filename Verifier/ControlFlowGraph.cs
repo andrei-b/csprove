@@ -3,6 +3,7 @@ using Mono.Cecil.Cil;
 
 namespace MiniRattle.Verification;
 
+public sealed record BasicBlock(int Start, int End, int[] Successors);
 public sealed record LoopContract(int Header, string[] Invariants, string Decreases);
 internal sealed record Loop(Instruction Header, Instruction Body, Instruction First, Instruction Latch,
     LoopContract Contract, Dictionary<string,int> Names, HashSet<int> Locals, HashSet<int> Args);
@@ -18,6 +19,29 @@ internal static class ControlFlowGraph
             foreach (var t in targets) yield return t;
         if (i.Next != null && i.OpCode.FlowControl is not (FlowControl.Branch or FlowControl.Return or FlowControl.Throw))
             yield return i.Next;
+    }
+
+    internal static BasicBlock[] Blocks(MethodDefinition method)
+    {
+        if (!method.HasBody || method.Body.Instructions.Count == 0) return [];
+        var code = method.Body.Instructions;
+        var leaders = new HashSet<Instruction> { code[0] };
+        foreach (var instruction in code)
+        {
+            if (instruction.OpCode.FlowControl is not (FlowControl.Branch or FlowControl.Cond_Branch
+                or FlowControl.Return or FlowControl.Throw)) continue;
+            foreach (var successor in Successors(instruction)) leaders.Add(successor);
+            if (instruction.Next != null) leaders.Add(instruction.Next);
+        }
+        var blocks = new List<BasicBlock>();
+        int start = 0;
+        foreach (var instruction in code)
+        {
+            if (leaders.Contains(instruction)) start = instruction.Offset;
+            if (instruction.Next == null || leaders.Contains(instruction.Next))
+                blocks.Add(new(start, instruction.Offset, Successors(instruction).Select(t => t.Offset).Distinct().ToArray()));
+        }
+        return blocks.ToArray();
     }
 
     internal static List<Loop> Discover(MethodDefinition method)

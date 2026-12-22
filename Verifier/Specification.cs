@@ -6,7 +6,7 @@ namespace MiniRattle.Verification;
 internal sealed class Unsupported(string message) : Exception(message);
 internal sealed class BadContract(string message) : Exception(message);
 
-// Width -1 denotes a mathematical integer, zero a Boolean. Specification arithmetic grows its signed width
+// Width -3 denotes an object identity, -2 denotes an array reference, -1 denotes a mathematical integer, zero a Boolean. Specification arithmetic grows its signed width
 // at each operation so it is exact even when the implementation wraps.
 internal readonly record struct Term(string Text, int Width = 32)
 {
@@ -33,6 +33,13 @@ internal readonly record struct Term(string Text, int Width = 32)
 
     internal static Term Binary(string token, Term a, Term b)
     {
+        if (token == "implies") return new($"(=> {a.Predicate()} {b.Predicate()})",0);
+        if (a.Width == -3 || b.Width == -3)
+        {
+            if (a.Width != b.Width || token is not ("==" or "!="))
+                throw new BadContract("References support only equality with references or null");
+            return new($"({(token == "==" ? "=" : "distinct")} {a.Text} {b.Text})",0);
+        }
         if (token is "&&" or "||")
             return new($"({(token == "&&" ? "and" : "or")} {a.Predicate()} {b.Predicate()})", 0);
         if (token is "+" or "-" or "*")
@@ -53,14 +60,14 @@ internal readonly record struct Term(string Text, int Width = 32)
 }
 
 // Restricted expression grammar. Only generated symbols and constants reach Z3.
-internal sealed class Specification
+internal sealed partial class Specification
 {
     static readonly Regex Token = new(
-        @"\G\s*((?:sbyte|byte|short|ushort|char|int|uint|long|ulong)\.(?:MaxValue|MinValue)|[A-Za-z_][A-Za-z_0-9]*|[0-9]+|==|!=|<=|>=|&&|\|\||[()!+*<>-])",
+        @"\G\s*((?:sbyte|byte|short|ushort|char|int|uint|long|ulong)\.(?:MaxValue|MinValue)|[A-Za-z_][A-Za-z_0-9]*|[0-9]+|==|!=|<=|>=|&&|\|\||\.[A-Za-z_][A-Za-z_0-9]*|[,\[\]()!+*<>-])",
         RegexOptions.CultureInvariant);
     readonly List<string> tokens = [];
     readonly IReadOnlyDictionary<string,Term> names;
-    bool integer;
+    bool integer, inOld;
     int pos;
     string Current => tokens[pos];
     string Take() => tokens[pos++];
@@ -84,7 +91,7 @@ internal sealed class Specification
     internal static string Parse(string text, IReadOnlyDictionary<string,Term> names, bool integer = false) =>
         Read(text, names, true, integer).Text;
 
-    internal static Term Read(string text, IReadOnlyDictionary<string,Term> names, bool predicate = false, bool integer = false)
+    internal static Term Read(string text, IReadOnlyDictionary<string,Term> names, bool predicate = false, bool integer = false, Action<string>? requireDefined = null)
     {
         try
         {
@@ -93,6 +100,16 @@ internal sealed class Specification
             if (predicate) term.Predicate();
             else if (term.Width == 0) throw new BadContract("Integer measure expected");
             if (parser.Current != "<end>") throw new BadContract($"Unexpected {parser.Current}");
+            if (parser.safe.Count > 0)
+            {
+                if (!predicate)
+                {
+                    if (requireDefined == null) throw new Unsupported("Partial operation in termination measure");
+                    requireDefined(parser.Safety());
+                    return term;
+                }
+                return new($"(and {parser.Safety()} {term.Text})",0);
+            }
             return term;
         }
         catch (BadContract e) { throw new BadContract($"{e.Message} in '{text}'"); }
@@ -100,8 +117,8 @@ internal sealed class Specification
 
     static int Priority(string op) => op switch
     {
-        "||" => 1, "&&" => 2, "==" or "!=" => 3,
-        "<" or "<=" or ">" or ">=" => 4, "+" or "-" => 5, "*" => 6, _ => 0
+        "implies" => 1, "||" => 2, "&&" => 3, "==" or "!=" => 4,
+        "<" or "<=" or ">" or ">=" => 5, "+" or "-" => 6, "*" => 7, _ => 0
     };
 
     Term Expression(int min = 1)
@@ -110,7 +127,14 @@ internal sealed class Specification
         while (Priority(Current) >= min)
         {
             string op = Take();
-            left = Term.Binary(op, left, Expression(Priority(op) + 1));
+            int start = safe.Count;
+            var right = Expression(Priority(op) + (op == "implies" ? 0 : 1));
+            if (safe.Count > start && op is "&&" or "||" or "implies")
+            {
+                var guard = op != "||" ? left.Predicate() : $"(not {left.Predicate()})";
+                Guard(start, guard);
+            }
+            left = Term.Binary(op, left, right);
         }
         return left;
     }
@@ -130,7 +154,32 @@ internal sealed class Specification
             case "int.MinValue": return integer ? new("(- 2147483648)",-1) : new(Term.Literal(int.MinValue));
             case "true": case "false": return new(part, 0);
         }
-        if (names.TryGetValue(part, out var symbol)) return symbol;
+        if (integer && Current == "(" && part is "forall" or "exists") return Quantifier(part);
+        if (integer && Current == "(" && part == "factorial") return Factorial();
+        if (bound.TryGetValue(part,out var variable)) return variable;
+        if (part == "old" && Current == "(")
+        {
+            if (inOld || !names.ContainsKey("@#entry")) throw new BadContract("old requires an object postcondition");
+            Take();
+            inOld = true;
+            var saved = Expression();
+            Expect(")");
+            inOld = false;
+            return saved;
+        }
+        string key = inOld ? "@" + part : part;
+        if (names.TryGetValue(key, out var symbol))
+        {
+            if (symbol.Width == -2) return ArrayTerm(symbol.Text);
+            if (symbol.Width == -3 && Current.StartsWith('.'))
+            {
+                string field = key + Take();
+                if (!names.TryGetValue(field,out var member)) throw new BadContract($"Unknown field {field}");
+                safe.Add($"(distinct {symbol.Text} #x00000000)");
+                return member;
+            }
+            return symbol;
+        }
         if (part.Contains('.'))
         {
             if (integer) throw new Unsupported("Use Int32 limits in integer proof");

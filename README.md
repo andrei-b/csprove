@@ -2,11 +2,91 @@
 
 A C# contract verifier inspired by Rattle.
 
-## MiniRattle 0.4
+## MiniRattle 0.7
 
 See [the Windows demo, SQLite and MCP guide](Agent.md) for the new features.
 
 A small C# experiment in verifying contracts on compiled .NET methods. Mono.Cecil reads the CIL from a DLL. The verifier symbolically follows branches and checks annotated loops by induction and asks Z3 whether any allowed input violates the contract or raises a modeled exception. It never invokes the target methods. The separate test program calls known fixtures to replay counterexamples.
+
+## Automatic contract inference
+
+Run MiniRattle.cmd --build and open Inference.cmd on Windows. The demo examines [seven unannotated methods](Samples/Discovery.cs) and a robot method with a handwritten contract. For a single method, use the following commands from the project root.
+
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Samples/bin/Release/net8.0/Samples.dll --method Discovery.Clamp --infer
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Samples/bin/Release/net8.0/Samples.dll --method Discovery.Larger --candidate "result >= a" --json
+
+The local generator reads signatures, instructions and accessed fields. It proposes comparisons, input selection, Boolean relations, integer arithmetic, array properties and changes to fields. It also lifts simple straight-line Int32 expressions from CIL. It never executes the target assembly or sends source to a model.
+
+For example, Discovery.Clamp can return a value outside the proposed interval when lo is greater than hi. CSProve first reports the failing unrestricted property. A separate proof establishes a conditional property that could be written as follows if the domain restriction matches the intended API.
+
+~~~csharp
+[Requires("lo <= hi")]
+[Ensures("lo <= result && result <= hi")]
+~~~
+
+Each hypothesis is verified independently. Declared preconditions, class invariants, write restrictions, safety checks and loop obligations still apply. The target's own declared postconditions are checked separately and never used as assumptions. Only an unannotated target can receive a proposed additional precondition. Treat AdditionalRequires as part of that specific result. The generator does not guarantee that its condition is necessary or minimal.
+
+The text summary highlights proofs and guard comparisons. Add --json for all outcomes and witnesses. The generator considers up to 24 different properties per method and one guarded retry per property. Use a full Cecil signature for an overloaded method. The --infer exit code 0 means the discovery run completed. The --candidate exit codes are 0 for PROVED, 1 for FAILED and 2 for INVALID, UNKNOWN or a tool error.
+
+A proved property describes modeled behavior. It may still be weaker than the intended requirement. Review it before adding attributes by hand. Inference does not edit source, replace manual checks, introduce trusted callee summaries, infer loop invariants or authorize additional writes. See [the agent guide](Agent.md) for SQLite and MCP use.
+
+## Objects and state
+
+On Windows run MiniRattle.cmd --build and then Objects.cmd. [Objects.cs](Samples/Objects.cs) demonstrates robot energy use, charging, movement, station ownership and energy transfer. [ObjectTests.cs](Tests/ObjectTests.cs) contains negative tests and aliasing examples.
+
+~~~csharp
+[Invariant("0 <= Battery && Battery <= 100")]
+public sealed class BatteryPack
+{
+    public int Battery;
+
+    [Requires("amount > 0 && Battery >= amount")]
+    [Modifies("Battery")]
+    [Ensures("Battery == old(Battery) - amount")]
+    public void Consume(int amount) => Battery -= amount;
+}
+~~~
+
+### What a proof covers
+
+- A class with Invariant attributes opts its instance constructors and public instance methods into checking. Requires, Ensures or Modifies also select individual methods. A constructor starts with zeroed fields and a fresh receiver. It must establish its class invariants. Unless explicitly restricted, it may initialize any receiver field.
+- Ordinary methods assume the invariants of the receiver and each non-null class argument at entry. They must restore them on every normal return. A temporary violation inside a method is allowed. Null field accesses and modeled exceptions are checked separately.
+- Modifies lists fields that may be written. Omission gives an ordinary method an empty write set. A write is checked even when it stores the same value or is undone later. Use a bare receiver field, this.Field or parameter.Field. Parameter names take precedence over bare receiver fields.
+- In postconditions, old(expression) reads entry values. Method arguments retain their entry meaning. The result name is available only for non-void returns. Boolean implies is right associative and has lower precedence than OR.
+- Object arguments may alias each other or the receiver. The checker updates all aliases together. Modifies authorizes an object and field by identity. If the two parameters of Fleet.Transfer referred to the same robot, the promised battery changes would conflict. Its precondition excludes that case.
+- A failure report includes State.Entry and State.AtCheck. Equal identity numbers denote the same object within the witness. Zero denotes null for reference fields, arguments and results. The snapshot for an unauthorized write shows the state immediately before the attempted store.
+
+### Scope
+
+The model covers simple, non-generic classes defined in the checked module with System.Object as their direct base. Use integer, Boolean and same-module reference fields. Direct field access through the receiver, arguments and their local aliases is supported. Reference fields can be compared, assigned and returned. Nested dereferences, new object instructions inside methods, object method calls except the base Object constructor, static fields, explicit layout, property calls and combinations with loops or arrays remain unsupported. The symbolic heap is limited to 128 field slots.
+
+A method proof is conditional on valid entry states. Check constructor and method reports together. External field writes, unverified callers, concurrency and arbitrary subclasses are outside the model. The attributes do not enforce invariants at runtime.
+
+## Five algorithm proofs
+
+Build with MiniRattle.cmd --build on Windows and run Algorithms.cmd. On Linux or macOS run bash check.sh. The Windows demo also checks four deliberately faulty methods from [the test fixtures](Tests/Fixtures.cs).
+
+| Method | Verified property | Input domain |
+| --- | --- | --- |
+| [Loops.Sum](Samples/Loops.cs) | Twice the sum equals n times its successor | 0 through 10,000 |
+| [Algorithms.Factorial](Samples/Algorithms.cs) | Exact factorial, including 0! = 1 | 0 through 12, the Int32 domain |
+| Algorithms.LinearSearch | First matching index or -1 exactly when absent | Non-null array, any order |
+| Algorithms.BinarySearch | A matching index or -1 exactly when absent | Non-null array in nondecreasing order |
+| Algorithms.Maximum | Upper bound attained by an actual element | Non-null, nonempty array |
+
+The searches accept empty arrays and duplicates. Binary search uses the half-open interval [lo, hi) and computes the midpoint from the difference to avoid overflow. The sortedness requirement compares all ordered pairs. Both searches and the maximum use symbolic lengths.
+
+### Array contracts
+
+    [Requires("a != null && a.Length > 0")]
+    [Ensures("forall(j, 0, a.Length, result >= a[j])")]
+    [Ensures("exists(j, 0, a.Length, result == a[j])")]
+
+The second postcondition rules out returning a large sentinel absent from the input. Both quantifiers use a fresh integer variable, an inclusive lower bound and an exclusive upper bound. An empty range makes forall true and exists false. Nested quantifiers are supported. Each predicate must be Boolean and its accesses must be defined throughout the range. Logical AND and OR guard the right operand using short-circuit evaluation. Undefined contract reads make the clause unsatisfied.
+
+This first array model supports read-only, one-dimensional int[] arguments, int scalar arguments and an int return value. The verifier checks null on length and element loads and proves both index bounds before each element read. It uses Z3 arrays and mathematical integer arithmetic with explicit Int32 range obligations. Array writes, array allocation, arbitrary calls in this mode and unsupported conversions return UNKNOWN. Division by constant 2 is supported for midpoint calculations. The specification operator factorial(x) is a finite exact definition for 0 through 12, independent of the loop under test. An unproved arithmetic range check or an inconclusive solver response gives UNKNOWN.
+
+Use the [agent guide](Agent.md) to inspect a basic-block graph, replay a single obligation or read an array counterexample.
 
 ## Loop verification
 
@@ -38,7 +118,7 @@ The verifier checks initialization, then replaces every location written in the 
 
 Use a matching portable PDB beside the DLL for named locals. Alternatively put `Contract.Bind("i", i);` and `Contract.Bind("sum", sum);` before the invariants. Explicit bindings replace symbol lookup and take direct Int32 local loads. Loop parameters refer to their current values. Method postconditions still use entry values. The marker methods have empty runtime bodies.
 
-Version 0.4 supports sequential single-entry loops compiled with a jump to the guard and one conditional back edge to the body. Nested loops, multiple back edges, missing annotations and unsupported layouts return UNKNOWN. A malformed annotation can return INVALID. Keep both assembly and symbols trusted. For nonlinear Int32 invariants the verifier first tries mathematical integers with separate range checks for arithmetic. When that proof is inconclusive, it retries with bit vectors. Solver limits still apply.
+The verifier supports sequential single-entry loops compiled with a jump to the guard and one conditional back edge to the body. Nested loops, multiple back edges, missing annotations and unsupported layouts return UNKNOWN. A malformed annotation can return INVALID. Keep both assembly and symbols trusted. For nonlinear Int32 invariants the verifier first tries mathematical integers with separate range checks for arithmetic. When that proof is inconclusive, it retries with bit vectors. Solver limits still apply.
 
 ## Typed contracts
 
@@ -61,7 +141,7 @@ WideSum widens its first operand before adding. BrokenWideSum widens the result 
 
 The CLI JSON fields Inputs and Result contain Booleans or integer numbers. Read ParameterTypes and ReturnType for their declared types. Use an integer-preserving JSON reader for 64-bit values. In C# use Report.Values and Report.ReturnValue. The older Inputs and Result accessors cover Int32-compatible values only.
 
-Floating-point values, decimal, native-sized integers, enums, strings, arrays and objects remain unsupported. Some integer opcodes, including shifts and remainder, also return UNKNOWN.
+Floating-point values, decimal, native-sized integers, enums, strings and mutable arrays remain unsupported. Some integer opcodes, including shifts and remainder, also return UNKNOWN.
 
 ## Run it
 
@@ -120,7 +200,7 @@ For your own project, add a reference to Contracts/Contracts.csproj, import Mini
 
 - Parameters name entry values, including after assignment to a parameter. The reserved name `result` is available only in postconditions. Use simple ASCII identifiers.
 - Multiple Requires clauses are conjoined, as are multiple Ensures clauses. At least one Ensures is required. Unannotated methods are skipped.
-- Expressions support parentheses, integer comparisons `== != < <= > >=`, Boolean `true false ! && ||`, unary minus and integer `+ - *`. Decimal literals up to 18446744073709551615, int.MinValue and int.MaxValue are available. Operators have the usual C# precedence. The parser accepts no function calls or arbitrary C# expressions.
+- Expressions support parentheses, integer comparisons `== != < <= > >=`, Boolean `true false ! && ||`, unary minus and integer `+ - *`. Decimal literals up to 18446744073709551615, int.MinValue and int.MaxValue are available. Operators have the usual C# precedence. Contracts cannot invoke arbitrary C# code.
 - Specification arithmetic is exact. Each operation widens signed bit vectors by enough bits for its result. CIL arithmetic uses 32 bits. For example, `result == a + b` detects a wrapped sum. Ordinary unchecked wrap alone does not violate a weaker contract such as `true`.
 - A method must return normally for every input satisfying Requires. Checked integer conversions and signed or unsigned checked addition, subtraction and multiplication generate overflow obligations. Unsigned division checks for zero. Signed division checks both division by zero and int.MinValue divided by -1.
 
@@ -137,7 +217,7 @@ Exit codes are 0 when all selected methods are proved, 1 for counterexamples and
 
 ## Scope and trust
 
-This prototype assumes ordinary, valid, compiler-generated CIL from trusted projects. It handles static, non-generic integer and Boolean methods, arguments and locals, constants, comparisons, selected bitwise operations and forward branches. The exact opcode list is in Verifier/Interpreter.cs. External, recursive or unverified calls, fields, arrays, unsupported loop shapes, switch instructions, exception handlers, heap effects and other unsupported instructions lead to UNKNOWN, even when a path may be infeasible. Compiler optimization can change the emitted opcodes.
+This prototype assumes ordinary, valid, compiler-generated CIL from trusted projects. It handles static, non-generic integer and Boolean methods, arguments and locals, constants, comparisons, selected bitwise operations and forward branches. The exact opcode list is in Verifier/Interpreter.cs. External, recursive or unverified calls, static fields, array writes, unsupported loop shapes, switch instructions, exception handlers, unsupported heap effects and other unsupported instructions lead to UNKNOWN, even when a path may be infeasible. Compiler optimization can change the emitted opcodes.
 
 The verifier reasons from method entry. It assumes type initialization succeeded and ignores external failures such as process termination. No proof covers callers, source-to-CIL translation, the CLR, JIT, machine code or the verifier itself. The implementation trusts Mono.Cecil, the symbolic interpreter, the contract parser and Z3. It produces solver verdicts without independently checked proof certificates. Use this as a learning tool.
 
@@ -150,6 +230,10 @@ For predictable resource use, each method has a 4096-step exploration cap, 512 o
 | Contracts/Contracts.cs | Attribute definitions |
 | Verifier/Verification.cs | Assembly discovery, contracts and reports |
 | Verifier/Specification.cs | Typed expression parser and exact arithmetic |
+| Verifier/ContractInference.cs | Generate and independently verify proposed contracts |
+| Verifier/SymbolicHeap.cs | Reference identities, field updates, write permissions and state witnesses |
+| Verifier/ControlFlowGraph.cs | Basic blocks, edges and annotated loops |
+| Verifier/Quantifiers.cs | Array terms, definedness, quantifiers and factorial |
 | Verifier/Primitive.cs | Storage widths, signedness and decoding |
 | Verifier/Interpreter.cs | CIL stack, locals, paths and exception conditions |
 | Verifier/Formula.cs | SMT-LIB generation, Z3 protocol and model extraction |

@@ -23,6 +23,22 @@ expect_exit() {
     fi
 }
 expect_exit 0 "$samples" --method Examples.Clamp
+expect_exit 0 "$samples" --method Discovery.Clamp --infer
+expect_exit 0 "$samples" --method Discovery.Larger --candidate "result >= a"
+expect_exit 1 "$samples" --method Discovery.Larger --candidate "result == a"
+expect_exit 2 "$samples" --method Discovery.Larger
+for algorithm in Loops.Sum Algorithms.Factorial Algorithms.LinearSearch Algorithms.BinarySearch Algorithms.Maximum; do
+    expect_exit 0 "$samples" --method "$algorithm"
+done
+for object_method in Robot..ctor Robot.ConsumeEnergy Robot.StartCharging Robot.TryMove Station..ctor Station.Reserve Station.GetOwner Station.Release Fleet.Transfer Fleet.ChargeAlias; do
+    expect_exit 0 "$samples" --method "$object_method"
+done
+expect_exit 1 "$fixtures" --method Meter.RestoredWrite
+expect_exit 1 "$fixtures" --method Meter.AliasBug
+expect_exit 1 "$fixtures" --method Uninitialized..ctor
+expect_exit 1 "$fixtures" --method ArrayTests.PastEnd
+expect_exit 1 "$fixtures" --method ArrayTests.MissingNullCheck
+expect_exit 2 "$fixtures" --method ArrayTests.Writes
 expect_exit 1 "$samples" --method Examples.BrokenAbs --json
 expect_exit 2 "$fixtures" --method Fixtures.Typo
 expect_exit 2 "$fixtures" --method Fixtures.Loop

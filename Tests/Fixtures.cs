@@ -280,3 +280,84 @@ public static class LoopTests
         return n;
     }
 }
+
+public static class ArrayTests
+{
+    [Requires("a != null && 0 <= i && i < a.Length")]
+    [Ensures("result == a[i]")]
+    public static int ReadAt(int[] a, int i) => a[i];
+
+    [Requires("a != null && a.Length == 2")]
+    [Ensures("true")]
+    public static int PastEnd(int[] a) => a[a.Length];
+
+    [Requires("a != null")]
+    [Ensures("true")]
+    public static int BeforeStart(int[] a) => a[-1 + a.Length - a.Length];
+
+    [Ensures("true")]
+    public static int MissingNullCheck(int[] a) => a.Length;
+
+    [Requires("a != null && a.Length == 2")]
+    [Ensures("forall(k, 0, a.Length, result >= a[k])")]
+    public static int FirstAsMax(int[] a) => a[0];
+
+    [Requires("a != null && a.Length == 0")]
+    [Ensures("forall(k, 0, a.Length, false) && !exists(k, 0, a.Length, true)")]
+    public static int EmptyRange(int[] a) => 0;
+
+    [Requires("a != null && a.Length == 1")]
+    [Ensures("exists(k, 0, a.Length, result == a[k])")]
+    public static int NotMember(int[] a) => 0;
+
+    [Requires("a != null && a.Length == 0")]
+    [Ensures("forall(k, 0, 1, a[k] == a[k])")]
+    public static int InvalidContractRead(int[] a) => 0;
+
+    [Requires("a != null")]
+    [Ensures("forall(j, 0, a.Length, a[j])")]
+    public static int BadPredicate(int[] a) => 0;
+
+    [Requires("a != null && a.Length > 0")]
+    [Ensures("true")]
+    public static int Writes(int[] a) => a[0] = 7;
+
+    [Requires("a != null && a.Length == 1")]
+    [Ensures("result != -1 || forall(j, 0, a.Length, a[j] != key)")]
+    public static int MissedMatch(int[] a, int key) => -1;
+
+    [Requires("a != null && a.Length == 2")]
+    [Ensures("result != -1 || forall(j, 0, a.Length, a[j] != key)")]
+    public static int UnsortedBinary(int[] a, int key)
+    {
+        if (a[1] == key) return 1;
+        if (a[1] > key && a[0] == key) return 0;
+        return -1;
+    }
+
+    [Requires("a != null && a.Length == 20")]
+    [Ensures("true")]
+    public static int LargeBounds(int[] a) => a[20];
+
+    [Requires("n == 3")]
+    [Ensures("result == factorial(n)")]
+    public static int WrongFactorial(int n) => n;
+
+    [Requires("a != null && a.Length > 0")]
+    [Ensures("exists(k, 0, a.Length, a[k] == result)")]
+    public static int WrongMaximum(int[] a)
+    {
+        int i = 0, best = 0;
+        while (i < a.Length)
+        {
+            Contract.Bind("i", i);
+            Contract.Bind("best", best);
+            Contract.Invariant("0 <= i && i <= a.Length");
+            Contract.Invariant("exists(j, 0, i, best == a[j])");
+            Contract.Decreases("a.Length - i");
+            if (a[i] > best) best = a[i];
+            i++;
+        }
+        return best;
+    }
+}

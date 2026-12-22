@@ -1,4 +1,4 @@
-﻿# MiniRattle 0.4 on Windows
+﻿# MiniRattle 0.7 on Windows
 
 Double-click Calls.cmd. Max3 calls Max twice. BrokenMagnitude omits the check that excludes the smallest signed integer before calling Abs. Compare it with Magnitude in Samples/Calls.cs.
 
@@ -23,11 +23,50 @@ The last command checks the method and dependencies from scratch. Use the full S
 
 Install Python 3.10+ and build the Release configuration first. Copy qwen-mcp.example.json to qwen-mcp.json and enter the absolute paths to Python and agent.py. The local qwen-mcp.json contains the local mcpServers entry for a stdio client. Merge the minirattle entry into the client's existing mcpServers object. Keep other servers intact. Update the absolute paths if moving the folder. To select another DLL, append "--assembly" and its absolute path as two more args. The client cannot change that path through a tool call.
 
-Run verify_changes without arguments after compiling. The other six tools above take a single string argument named method. Read Status before using any summary. get_dependencies lists direct targets encountered before verification stopped. A filtered check stores only the requested reports. Run a full scan to index all callees. Tests/test_agent.py exercises the sample configuration with a local stdio client.
+Run verify_changes without arguments after compiling. The other tools in the local workflow above take a single string argument named method. Read Status before using any summary. get_dependencies lists direct targets encountered before verification stopped. A filtered check stores only the requested reports. Run a full scan to index all callees. Tests/test_agent.py exercises the sample configuration with a local stdio client.
+
+## Discover and test contracts
+
+    .\Agent.cmd infer_contract Discovery.Clamp
+    .\Agent.cmd get_inferred Discovery.Clamp
+    .\Agent.cmd check_candidate Discovery.Larger --ensures "result == a"
+
+The infer_contract MCP tool accepts a method name or unique signature. It generates proposals and runs the verifier. get_inferred retrieves the last generated report for that assembly, symbols and engine. check_candidate accepts method and ensures strings, so an external agent can test a proposed property without modifying the project. Each submitted postcondition is limited to 2048 characters.
+
+Read DeclaredStatus first. UNANNOTATED means the method has no separate verification report. The Candidates array includes individual outcomes. For each PROVED result, retain Requires, ClassInvariants, Modifies and any AdditionalRequires when describing its scope. A FAILED candidate can include an input witness. UNKNOWN and INVALID are never proofs.
+
+Both generated and submitted reports are stored in the separate inference table. They cannot overwrite verification records, seed the proof cache, or change get_contract and verify_changes. Rebuild after manually adding a reviewed property to source.
+
+## Inspect object state
+
+    .\Agent.cmd verify_changes
+    .\Agent.cmd get_contract Station.Reserve
+    .\Agent.cmd get_effects Robot.ConsumeEnergy
+    .\Agent.cmd get_invariants Station.Reserve
+    .\Agent.cmd verify_method Meter.AliasBug --assembly Tests\bin\Release\net8.0\Tests.dll
+    .\Agent.cmd get_counterexample Meter.AliasBug --assembly Tests\bin\Release\net8.0\Tests.dll
+
+The get_effects tool accepts a method name or signature. It returns the normalized Modifies permissions, class invariants grouped by receiver or argument, proof obligations and status. Permissions describe allowed writes. The SQLite effects view exposes the same permissions and invariant declarations. The get_invariants tool now returns both class and loop rules.
+
+For an object counterexample, compare State.Entry with State.AtCheck. In Meter.AliasBug the receiver and other have equal identities, so storing through other also changes the receiver. For an unauthorized write the check precedes the store. Read WitnessId to select the corresponding solver query.
+
+## Inspect an algorithm
+
+    .\Agent.cmd verify_changes
+    .\Agent.cmd get_control_flow Algorithms.BinarySearch
+    .\Agent.cmd get_obligations Algorithms.Maximum
+    .\Agent.cmd get_obligation Algorithms.Maximum --id 1
+    .\Agent.cmd list_counterexamples
+    .\Agent.cmd verify_method ArrayTests.PastEnd --assembly Tests\bin\Release\net8.0\Tests.dll
+    .\Agent.cmd get_counterexample ArrayTests.PastEnd --assembly Tests\bin\Release\net8.0\Tests.dll
+
+The corresponding MCP tools accept the same names. get_control_flow returns basic blocks with inclusive instruction offsets and successor offsets. get_obligations preserves execution order. Count from 1 to select a check. get_obligation accepts a method name or unique signature and an integer id. It regenerates and solves that failure query, returning its SMT-LIB text, description, solver result and method status. A single unsat check excludes that particular failure under the assumptions. Always consult the overall method status. A sat result in an inductive proof may describe an unreachable state.
+
+list_counterexamples takes no arguments and lists stored witnesses for the configured build. get_counterexample includes WitnessId for the modeled violation. Bounds gives the parameter, index and length for a failed element read. The array model includes Length and up to 16 initial values in Prefix. Truncated marks incomplete arrays. Null arrays appear as JSON null. The display cap does not restrict verification.
 
 ## Proof boundaries
 
-Only direct calls to verified static integer and Boolean methods in the same module are supported. Each call checks its preconditions on the current path and introduces a fresh result constrained by all postconditions. A possible violation downstream of a call is UNKNOWN because an incomplete contract can allow impossible results. Its witness is hypothetical. Unverified dependencies, recursion and call depth beyond 64 also block proof.
+For interprocedural summaries, only direct calls to verified static integer and Boolean methods in the same module are supported. Each call checks its preconditions on the current path and introduces a fresh result constrained by all postconditions. A possible violation downstream of a call is UNKNOWN because an incomplete contract can allow impossible results. Its witness is hypothetical. Unverified dependencies, recursion and call depth beyond 64 also block proof.
 
 The local contracts.sqlite database contains verification reports keyed by assembly and portable PDB digests, tool binaries and signature. Query the contracts, dependencies and counterexamples views for details. Each scan still reads the assembly and regenerates symbolic obligations. Only successful solver decisions are reused, keyed by solver input and checks. A caller can reuse a proof only after its dependencies pass. Failed or inconclusive checks run again. Database lookups reject outdated builds.
 

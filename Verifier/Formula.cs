@@ -5,6 +5,8 @@ using System.Text.RegularExpressions;
 
 namespace MiniRattle.Verification;
 
+public sealed record ArrayWitness(int Length, int[] Prefix, bool Truncated);
+public sealed record BoundsWitness(string Parameter, int Index, int Length);
 internal record HeadValue(string Symbol, MetadataType Type);
 internal record Obligation(string Failure, string Message, string? Result, bool Abstract,
     Dictionary<string,HeadValue>? Head);
@@ -12,7 +14,22 @@ internal record Obligation(string Failure, string Message, string? Result, bool 
 internal sealed class Formula
 {
     readonly StringBuilder script = new();
+    internal SymbolicHeap? Heap { get; set; }
+    readonly List<Dictionary<string,string>> snapshots = [];
     internal Dictionary<string,HeadValue>? Head { get; set; }
+    internal int? WitnessId { get; private set; }
+    internal BoundsWitness? Bounds { get; private set; }
+    internal Dictionary<int,(string Array,string Index)> Reads { get; } = [];
+    string Logic => Extended ? "ALL" : Integer ? "QF_NIA" : "QF_BV";
+    internal bool Submitted { get; private set; }
+    internal string? Query(int? id)
+    {
+        if (id is not int n || !Submitted || n < 1 || n > Checks.Count) return null;
+        return $"(set-option :timeout 5000)\n(set-logic {Logic})\n{script}(assert {Checks[n-1].Failure})\n(check-sat)\n";
+    }
+
+    internal bool Extended { get; set; }
+    internal readonly HashSet<string> Arrays = [];
     internal bool Integer { get; set; }
     int next;
     internal List<Obligation> Checks { get; } = [];
@@ -21,6 +38,16 @@ internal sealed class Formula
     internal int Width(string x) => x.StartsWith("#x") ? (x.Length-2)*4 : widths[x];
     internal void Input(string name, MetadataType type)
     {
+        if (Extended && type == MetadataType.Array)
+        {
+            Arrays.Add(name);
+            script.AppendLine($"(declare-const {name}len Int)");
+            Assume($"(and (<= (- 1) {name}len) (<= {name}len 2147483647))");
+            script.AppendLine($"(declare-const {name}data (Array Int Int))");
+            // A total projection onto Int32 avoids a global quantified range axiom.
+            script.AppendLine($"(define-fun {name}at ((j Int)) Int (let ((x (select {name}data j))) (ite (and (<= (- 2147483648) x) (<= x 2147483647)) x 0)))");
+            return;
+        }
         int width = widths[name] = type.StackWidth();
         if (Integer)
         {
@@ -46,18 +73,20 @@ internal sealed class Formula
     internal void Check(string path, string failure, string message, string? result = null, bool abstractPath = false)
     {
         if (Checks.Count >= 512) throw new Unsupported("Too many proof obligations");
+        if (Heap != null) snapshots.Add(new(Heap.Current));
         Checks.Add(new(Bind($"(and {path} {failure})", true), message, result, abstractPath, Head));
     }
 
     internal Report Solve(string method, MethodDefinition m, Dictionary<string,string> parameters, IReadOnlySet<string>? trustedProofs)
     {
         if (Checks.Count == 0) throw new Unsupported("No proof obligations");
+        Submitted = true;
         // Hash the actual solver input, including substituted callee contracts and every obligation.
         var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             Encoding.UTF8.GetBytes(script.ToString() + System.Text.Json.JsonSerializer.Serialize(Checks))));
         if (trustedProofs?.Contains(key) == true)
             return new Report(method, "PROVED", $"{Checks.Count} obligations reused") { ProofKey = key, Reused = true };
-        using var solver = new Solver(Integer);
+        using var solver = new Solver(Logic);
         solver.Write(script.ToString());
         // All definitions are total equations. Only the preconditions restrict inputs.
         if (!solver.Sat()) return new(method, "INVALID", "Contradictory preconditions");
@@ -65,10 +94,40 @@ internal sealed class Formula
         solver.Write($"(assert (or {any}))");
         if (!solver.Sat()) return new Report(method, "PROVED", $"{Checks.Count} obligations discharged") { ProofKey = key };
 
-        if (Integer) throw new Unsupported("Retry with exact bit-vector semantics");
+        if (Integer && !Extended) throw new Unsupported("Retry with exact bit-vector semantics");
         var broken = Checks.First(c => solver.Value(c.Failure) == "true");
-        var inputs = m.Parameters.ToDictionary(p => p.Name, p => p.ParameterType.MetadataType.Decode(solver.Bits(parameters[p.Name])));
-        object? result = broken.Result is null ? null : m.ReturnType.MetadataType.Decode(solver.Bits(broken.Result));
+        WitnessId = Checks.IndexOf(broken) + 1;
+        if (Extended)
+        {
+            if (Reads.TryGetValue(WitnessId.Value, out var read))
+                Bounds = new(parameters.Single(p => p.Value == read.Array).Key,
+                    solver.Number(read.Index),solver.Number(read.Array + "len"));
+            var values = new Dictionary<string,object>();
+            foreach (var p in m.Parameters)
+            {
+                string id = parameters[p.Name];
+                if (!Arrays.Contains(id)) { values[p.Name] = solver.Number(id); continue; }
+                int length = solver.Number(id + "len");
+                if (length < 0) { values[p.Name] = null!; continue; }
+                var prefix = Enumerable.Range(0,Math.Min(16,length)).Select(i => solver.Number($"({id}at {i})")).ToArray();
+                values[p.Name] = new ArrayWitness(length,prefix,length > prefix.Length);
+            }
+            var snapshot = broken.Head?.ToDictionary(p => p.Key, p => (object)solver.Number(p.Value.Symbol));
+            bool hypothetical = broken.Abstract || broken.Message.Contains("Int32 range");
+            return new Report(method, hypothetical ? "UNKNOWN" : "FAILED", broken.Message, values,
+                broken.Result == null ? null : solver.Number(broken.Result)) { LoopHead = snapshot };
+        }
+        var inputs = m.Parameters.ToDictionary(p => p.Name, p =>
+            (p.ParameterType.MetadataType == MetadataType.Class ? MetadataType.UInt32 : p.ParameterType.MetadataType)
+            .Decode(solver.Bits(parameters[p.Name])));
+        object? result = broken.Result is null ? null :
+            (m.ReturnType.MetadataType == MetadataType.Class ? MetadataType.UInt32 : m.ReturnType.MetadataType)
+                .Decode(solver.Bits(broken.Result));
+        if (Heap != null)
+            return new Report(method,"FAILED",broken.Message,inputs,result)
+            {
+                State = new(Heap.Snapshot(solver,Heap.Initial),Heap.Snapshot(solver,snapshots[WitnessId.Value-1]))
+            };
         if (broken.Abstract)
         {
             var head = broken.Head?.ToDictionary(p => p.Key, p => p.Value.Type.Decode(solver.Bits(p.Value.Symbol)));
@@ -84,14 +143,14 @@ internal sealed class Solver : IDisposable
 {
     readonly Process process;
     readonly Timer watchdog;
-    internal Solver(bool integer)
+    internal Solver(string logic)
     {
         process = Process.Start(new ProcessStartInfo("z3", "-in -smt2")
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false
         }) ?? throw new InvalidOperationException("Could not start z3");
         watchdog = new Timer(_ => Stop(), null, 20000, Timeout.Infinite);
-        Write("(set-option :timeout 5000)\n(set-option :produce-models true)\n" + (integer ? "(set-logic QF_NIA)" : "(set-logic QF_BV)"));
+        Write("(set-option :timeout 5000)\n(set-option :produce-models true)\n" + $"(set-logic {logic})");
     }
 
     internal void Write(string command) => process.StandardInput.WriteLine(command);
@@ -114,6 +173,16 @@ internal sealed class Solver : IDisposable
         var match = Regex.Match(answer, @"^\(\(\w+\s+(true|false|#x(?:[0-9a-fA-F]{8}){1,2})\)\)$");
         if (!match.Success) throw new Unsupported($"Unexpected model: {answer}");
         return match.Groups[1].Value;
+    }
+    internal int Number(string expression)
+    {
+        string reply = Query($"(get-value ({expression}))");
+        string prefix = $"(({expression} ";
+        if (!reply.StartsWith(prefix,StringComparison.Ordinal) || !reply.EndsWith("))"))
+            throw new Unsupported($"Unexpected integer model: {reply}");
+        string value = reply[prefix.Length..^2];
+        if (value.StartsWith("(- ") && value.EndsWith(")")) value = "-" + value[3..^1];
+        return int.TryParse(value,out int n) ? n : throw new Unsupported("Integer model outside Int32");
     }
     internal ulong Bits(string name) => Convert.ToUInt64(Value(name)[2..], 16);
     void Stop()
