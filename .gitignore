@@ -52,3 +52,14 @@ CodeCoverage/
 *.VisualState.xml
 TestResult.xml
 nunit-*.xml
+# MiniRattle local files
+bin/
+obj/
+*.user
+.vs/
+
+contracts.sqlite*
+tools/
+__pycache__/
+
+/qwen-mcp.json

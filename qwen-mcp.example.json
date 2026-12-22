@@ -1,0 +1,12 @@
+{
+    "mcpServers":  {
+                       "minirattle":  {
+                                          "args":  [
+                                                       "-I",
+                                                       "C:/path/to/csprove/agent.py",
+                                                       "serve"
+                                                   ],
+                                          "command":  "python"
+                                      }
+                   }
+}

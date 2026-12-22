@@ -1,0 +1,247 @@
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+using static MiniRattle.Verification.Term;
+
+namespace MiniRattle.Verification;
+
+internal sealed class Interpreter(MethodDefinition method, Formula formula,
+    Dictionary<string,string> inputs, string[] ensures, Func<MethodReference, Report> resolve)
+{
+    sealed class State(Instruction first, string[] args, string?[] locals)
+    {
+        internal Instruction? Pc = first;
+        internal string[] Args = args;
+        internal string?[] Locals = locals;
+        internal List<string> Stack = [];
+        internal bool Abstract;
+        internal string Path = "true";
+        internal State Fork(Instruction target, string path) =>
+            new(target, [.. Args], [.. Locals]) { Stack = [.. Stack], Path = path, Abstract = Abstract };
+
+        internal string Pop()
+        {
+            if (Stack.Count == 0) throw new Unsupported("Stack underflow");
+            string value = Stack[^1];
+            Stack.RemoveAt(Stack.Count - 1);
+            return value;
+        }
+    }
+
+    readonly Stack<State> work = new();
+    int steps;
+    internal void Run()
+    {
+        var body = method.Body;
+        if (body.HasExceptionHandlers)
+            throw new Unsupported("Exception handlers or unsupported local type");
+        var locals = new string?[body.Variables.Count];
+        foreach (var v in body.Variables)
+        {
+            int width = v.VariableType.MetadataType.StackWidth();
+            if (body.InitLocals) locals[v.Index] = width == 64 ? "#x0000000000000000" : Literal(0);
+        }
+        work.Push(new(body.Instructions.First(), method.Parameters.Select(p => inputs[p.Name]).ToArray(), locals));
+        while (work.TryPop(out State? s))
+        {
+            while (true)
+            {
+                if (++steps > 4096) throw new Unsupported("Path exploration limit exceeded");
+                var i = s.Pc ?? throw new Unsupported("Missing return");
+                s.Pc = i.Next;
+                if (i.OpCode.Code == Code.Ret)
+                {
+                    if (s.Stack.Count != 1) throw new Unsupported("Invalid return stack");
+                    string value = Store(s.Pop(), method.ReturnType.MetadataType);
+                    // Contracts refer to the entry arguments, even after starg.
+                    var env = method.Environment(inputs);
+                    env["result"] = method.ReturnType.MetadataType.Spec(value);
+                    foreach (string spec in ensures)
+                    {
+                        string predicate = Specification.Parse(spec, env);
+                        formula.Check(s.Path, $"(not {predicate})", $"IL_{i.Offset:x4} ensures {spec}", value, s.Abstract);
+                    }
+                    break;
+                }
+                Step(i, s);
+            }
+        }
+    }
+
+    string Store(string x, MetadataType type)
+    {
+        if (formula.Width(x) != type.StackWidth()) throw new Unsupported("Stack width mismatch");
+        return formula.Bind(type.Normalize(x), width: type.StackWidth());
+    }
+
+    void Step(Instruction i, State s)
+    {
+        Code op = i.OpCode.Code;
+        string where = $"IL_{i.Offset:x4}";
+        void Push(string v) => s.Stack.Add(v);
+        void Const(int n) => Push(Literal(n));
+        void Local(int slot) => Push(s.Locals[slot] ?? throw new Unsupported("Uninitialized local"));
+
+        void Save(int slot) => s.Locals[slot] = Store(s.Pop(), method.Body.Variables[slot].VariableType.MetadataType);
+        void Branch(string? condition = null)
+        {
+            var target = (Instruction)i.Operand;
+            if (target.Offset <= i.Offset) throw new Unsupported($"{where} backward branch (loops unsupported)");
+            if (condition is null) { s.Pc = target; return; }
+            work.Push(s.Fork(target, formula.Bind($"(and {s.Path} {condition})", true)));
+            s.Path = formula.Bind($"(and {s.Path} (not {condition}))", true);
+        }
+
+        string Compare(string cmp)
+        {
+            string b = s.Pop(), a = s.Pop();
+            return $"({cmp} {a} {b})";
+        }
+        void Test(string cmp) => Push(formula.Bind($"(ite {Compare(cmp)} #x00000001 #x00000000)"));
+        void Trap(string condition, string exception)
+        {
+            formula.Check(s.Path, condition, $"{where} {exception}", null, s.Abstract);
+            s.Path = formula.Bind($"(and {s.Path} (not {condition}))", true);
+        }
+        void Binary(string operation, bool check = false, bool unsigned = false)
+        {
+            string b = s.Pop(), a = s.Pop();
+            int w = formula.Width(a);
+            if (w != formula.Width(b)) throw new Unsupported("Mixed stack widths");
+            string value = formula.Bind($"({operation} {a} {b})", width:w);
+            if (check)
+            {
+                Term exact = Arithmetic(operation, Primitive.Number(a,w,unsigned), Primitive.Number(b,w,unsigned));
+                Trap($"(distinct {exact.Text} {Primitive.Number(value,w,unsigned).Extend(exact.Width)})", "OverflowException");
+            }
+            if (operation is "bvsdiv" or "bvudiv")
+            {
+                Trap($"(= {b} (_ bv0 {w}))", "DivideByZeroException");
+                if (operation == "bvsdiv")
+                    Trap($"(and (= {a} (_ bv{1UL << (w-1)} {w})) (= {b} (bvnot (_ bv0 {w}))))", "OverflowException");
+            }
+            Push(value);
+        }
+        void ConvertInteger(MetadataType target, bool check, bool fromUnsigned)
+        {
+            var x = s.Pop();
+            int source = formula.Width(x), bits = target.Bits();
+            var narrowed = Primitive.Resize(x, source, bits, fromUnsigned);
+            var y = formula.Bind(Primitive.Resize(narrowed, bits, target.StackWidth(), target.Unsigned()), width:target.StackWidth());
+            if (check)
+                Trap(Term.Binary("!=", Primitive.Number(x,source,fromUnsigned), target.Spec(y)).Predicate(), "OverflowException");
+            Push(y);
+        }
+        string IsZero(string cmp)
+        {
+            string x = s.Pop();
+            return $"({cmp} {x} (_ bv0 {formula.Width(x)}))";
+        }
+
+        switch (op)
+        {
+            case Code.Call:
+            {
+                var contract = resolve((MethodReference)i.Operand);
+                var target = (MethodDefinition)i.Operand;
+                var env = new Dictionary<string,Term>();
+                foreach (var parameter in target.Parameters.Reverse())
+                {
+                    var t = parameter.ParameterType.MetadataType;
+                    env[parameter.Name] = t.Spec(Store(s.Pop(), t));
+                }
+                foreach (var pre in contract.Requires)
+                {
+                    var condition = Specification.Parse(pre, env);
+                    formula.Check(s.Path, $"(not {condition})", $"{where} {contract.Method} requires {pre}", null, s.Abstract);
+                    s.Path = formula.Bind($"(and {s.Path} {condition})", true);
+                }
+                // Strengthen only this continuation. No later assumption can hide an earlier violation.
+                var result = $"r{steps}";
+                formula.Input(result, target.ReturnType.MetadataType);
+                env["result"] = target.ReturnType.MetadataType.Spec(result);
+                foreach (var post in contract.Ensures)
+                    s.Path = formula.Bind($"(and {s.Path} {Specification.Parse(post, env)})", true);
+                s.Abstract = true;
+                Push(result);
+                break;
+            }
+            case Code.Nop: break;
+            case Code.Ldarg_0: case Code.Ldarg_1: case Code.Ldarg_2: case Code.Ldarg_3:
+                Push(s.Args[op - Code.Ldarg_0]); break;
+            case Code.Ldarg: case Code.Ldarg_S: Push(s.Args[((ParameterDefinition)i.Operand).Index]); break;
+            case Code.Starg: case Code.Starg_S: var p = (ParameterDefinition)i.Operand; s.Args[p.Index] = Store(s.Pop(), p.ParameterType.MetadataType); break;
+            case Code.Ldloc_0: case Code.Ldloc_1: case Code.Ldloc_2: case Code.Ldloc_3:
+                Local(op - Code.Ldloc_0); break;
+            case Code.Ldloc: case Code.Ldloc_S: Local(((VariableDefinition)i.Operand).Index); break;
+            case Code.Stloc_0: case Code.Stloc_1: case Code.Stloc_2: case Code.Stloc_3:
+                Save(op - Code.Stloc_0); break;
+            case Code.Stloc: case Code.Stloc_S: Save(((VariableDefinition)i.Operand).Index); break;
+            case Code.Ldc_I4_M1: Const(-1); break;
+            case Code.Ldc_I4_0: case Code.Ldc_I4_1: case Code.Ldc_I4_2: case Code.Ldc_I4_3:
+            case Code.Ldc_I4_4: case Code.Ldc_I4_5: case Code.Ldc_I4_6: case Code.Ldc_I4_7:
+            case Code.Ldc_I4_8: Const(op - Code.Ldc_I4_0); break;
+            case Code.Ldc_I4_S: case Code.Ldc_I4: Const(Convert.ToInt32(i.Operand)); break;
+            case Code.Dup: Push(s.Stack[^1]); break;
+            case Code.Pop: s.Pop(); break;
+            case Code.Add: case Code.Add_Ovf: Binary("bvadd", op == Code.Add_Ovf); break;
+            case Code.Sub: case Code.Sub_Ovf: Binary("bvsub", op == Code.Sub_Ovf); break;
+            case Code.Mul: case Code.Mul_Ovf: Binary("bvmul", op == Code.Mul_Ovf); break;
+            case Code.Div: Binary("bvsdiv"); break;
+            case Code.Add_Ovf_Un: Binary("bvadd", true, true); break;
+            case Code.Sub_Ovf_Un: Binary("bvsub", true, true); break;
+            case Code.Mul_Ovf_Un: Binary("bvmul", true, true); break;
+            case Code.Div_Un: Binary("bvudiv"); break;
+            case Code.Ldc_I8: Push($"#x{unchecked((ulong)(long)i.Operand):x16}"); break;
+            case Code.Neg: case Code.Not:
+                var operand = s.Pop();
+                Push(formula.Bind($"({(op == Code.Neg ? "bvneg" : "bvnot")} {operand})", width:formula.Width(operand)));
+                break;
+            case Code.Conv_I1: ConvertInteger(MetadataType.SByte, false, false); break;
+            case Code.Conv_Ovf_I1: ConvertInteger(MetadataType.SByte, true, false); break;
+            case Code.Conv_Ovf_I1_Un: ConvertInteger(MetadataType.SByte, true, true); break;
+            case Code.Conv_U1: ConvertInteger(MetadataType.Byte, false, false); break;
+            case Code.Conv_Ovf_U1: ConvertInteger(MetadataType.Byte, true, false); break;
+            case Code.Conv_Ovf_U1_Un: ConvertInteger(MetadataType.Byte, true, true); break;
+            case Code.Conv_I2: ConvertInteger(MetadataType.Int16, false, false); break;
+            case Code.Conv_Ovf_I2: ConvertInteger(MetadataType.Int16, true, false); break;
+            case Code.Conv_Ovf_I2_Un: ConvertInteger(MetadataType.Int16, true, true); break;
+            case Code.Conv_U2: ConvertInteger(MetadataType.UInt16, false, false); break;
+            case Code.Conv_Ovf_U2: ConvertInteger(MetadataType.UInt16, true, false); break;
+            case Code.Conv_Ovf_U2_Un: ConvertInteger(MetadataType.UInt16, true, true); break;
+            case Code.Conv_I4: ConvertInteger(MetadataType.Int32, false, false); break;
+            case Code.Conv_Ovf_I4: ConvertInteger(MetadataType.Int32, true, false); break;
+            case Code.Conv_Ovf_I4_Un: ConvertInteger(MetadataType.Int32, true, true); break;
+            case Code.Conv_U4: ConvertInteger(MetadataType.UInt32, false, false); break;
+            case Code.Conv_Ovf_U4: ConvertInteger(MetadataType.UInt32, true, false); break;
+            case Code.Conv_Ovf_U4_Un: ConvertInteger(MetadataType.UInt32, true, true); break;
+            case Code.Conv_I8: ConvertInteger(MetadataType.Int64, false, false); break;
+            case Code.Conv_Ovf_I8: ConvertInteger(MetadataType.Int64, true, false); break;
+            case Code.Conv_Ovf_I8_Un: ConvertInteger(MetadataType.Int64, true, true); break;
+            case Code.Conv_U8: ConvertInteger(MetadataType.UInt64, false, true); break;
+            case Code.Conv_Ovf_U8: ConvertInteger(MetadataType.UInt64, true, false); break;
+            case Code.Conv_Ovf_U8_Un: ConvertInteger(MetadataType.UInt64, true, true); break;
+            case Code.And: Binary("bvand"); break;
+            case Code.Or: Binary("bvor"); break;
+            case Code.Xor: Binary("bvxor"); break;
+            case Code.Ceq: Test("="); break;
+            case Code.Cgt: Test("bvsgt"); break;
+            case Code.Clt: Test("bvslt"); break;
+            case Code.Cgt_Un: Test("bvugt"); break;
+            case Code.Clt_Un: Test("bvult"); break;
+            case Code.Br: case Code.Br_S: Branch(); break;
+            case Code.Brtrue: case Code.Brtrue_S: Branch(IsZero("distinct")); break;
+            case Code.Brfalse: case Code.Brfalse_S: Branch(IsZero("=")); break;
+            case Code.Beq: case Code.Beq_S: Branch(Compare("=")); break;
+            case Code.Bne_Un: case Code.Bne_Un_S: Branch(Compare("distinct")); break;
+            case Code.Bge: case Code.Bge_S: Branch(Compare("bvsge")); break;
+            case Code.Bgt: case Code.Bgt_S: Branch(Compare("bvsgt")); break;
+            case Code.Ble: case Code.Ble_S: Branch(Compare("bvsle")); break;
+            case Code.Blt: case Code.Blt_S: Branch(Compare("bvslt")); break;
+            case Code.Bge_Un: case Code.Bge_Un_S: Branch(Compare("bvuge")); break;
+            case Code.Bgt_Un: case Code.Bgt_Un_S: Branch(Compare("bvugt")); break;
+            case Code.Ble_Un: case Code.Ble_Un_S: Branch(Compare("bvule")); break;
+            case Code.Blt_Un: case Code.Blt_Un_S: Branch(Compare("bvult")); break;
+            default: throw new Unsupported($"{where} unsupported opcode {i.OpCode}");
+        }
+    }
+}
