@@ -24,6 +24,11 @@ try
         Console.WriteLine($"{r.Status,-8} {r.Method}  {r.Detail}");
         if (r.Values is not null)
         {
+            if (r.LoopHead != null)
+            {
+                Console.WriteLine("         hypothetical loop head " + string.Join(", ", r.LoopHead.Select(p => $"{p.Key}={p.Value}")));
+                continue;
+            }
             var values = r.Values.Select(p => $"{p.Key}={p.Value}");
             Console.WriteLine($"         {string.Join(", ", values)}" +
                 (r.ReturnValue is {} n ? $" -> result={n}" : r.Detail.Contains("Exception") ? " -> throws" : ""));

@@ -5,11 +5,15 @@ using System.Text.RegularExpressions;
 
 namespace MiniRattle.Verification;
 
-internal record Obligation(string Failure, string Message, string? Result, bool Abstract);
+internal record HeadValue(string Symbol, MetadataType Type);
+internal record Obligation(string Failure, string Message, string? Result, bool Abstract,
+    Dictionary<string,HeadValue>? Head);
 
 internal sealed class Formula
 {
     readonly StringBuilder script = new();
+    internal Dictionary<string,HeadValue>? Head { get; set; }
+    internal bool Integer { get; set; }
     int next;
     internal List<Obligation> Checks { get; } = [];
 
@@ -18,6 +22,14 @@ internal sealed class Formula
     internal void Input(string name, MetadataType type)
     {
         int width = widths[name] = type.StackWidth();
+        if (Integer)
+        {
+            if (type is not (MetadataType.Int32 or MetadataType.Boolean)) throw new Unsupported("Not Int32");
+            script.AppendLine($"(declare-const {name} Int)");
+            Assume(type == MetadataType.Boolean ? $"(or (= {name} 0) (= {name} 1))" :
+                $"(and (<= (- 2147483648) {name}) (<= {name} 2147483647))");
+            return;
+        }
         script.AppendLine($"(declare-const {name} (_ BitVec {width}))");
         if (type.Bits() < width) Assume($"(= {name} {type.Normalize(name)})");
     }
@@ -26,7 +38,7 @@ internal sealed class Formula
     {
         string name = $"v{next++}";
         widths[name] = width;
-        script.AppendLine($"(declare-const {name} {(boolean ? "Bool" : $"(_ BitVec {width})")})");
+        script.AppendLine($"(declare-const {name} {(boolean ? "Bool" : Integer ? "Int" : $"(_ BitVec {width})")})");
         Assume($"(= {name} {expr})");
         return name;
     }
@@ -34,7 +46,7 @@ internal sealed class Formula
     internal void Check(string path, string failure, string message, string? result = null, bool abstractPath = false)
     {
         if (Checks.Count >= 512) throw new Unsupported("Too many proof obligations");
-        Checks.Add(new(Bind($"(and {path} {failure})", true), message, result, abstractPath));
+        Checks.Add(new(Bind($"(and {path} {failure})", true), message, result, abstractPath, Head));
     }
 
     internal Report Solve(string method, MethodDefinition m, Dictionary<string,string> parameters, IReadOnlySet<string>? trustedProofs)
@@ -45,7 +57,7 @@ internal sealed class Formula
             Encoding.UTF8.GetBytes(script.ToString() + System.Text.Json.JsonSerializer.Serialize(Checks))));
         if (trustedProofs?.Contains(key) == true)
             return new Report(method, "PROVED", $"{Checks.Count} obligations reused") { ProofKey = key, Reused = true };
-        using var solver = new Solver();
+        using var solver = new Solver(Integer);
         solver.Write(script.ToString());
         // All definitions are total equations. Only the preconditions restrict inputs.
         if (!solver.Sat()) return new(method, "INVALID", "Contradictory preconditions");
@@ -53,11 +65,16 @@ internal sealed class Formula
         solver.Write($"(assert (or {any}))");
         if (!solver.Sat()) return new Report(method, "PROVED", $"{Checks.Count} obligations discharged") { ProofKey = key };
 
+        if (Integer) throw new Unsupported("Retry with exact bit-vector semantics");
         var broken = Checks.First(c => solver.Value(c.Failure) == "true");
         var inputs = m.Parameters.ToDictionary(p => p.Name, p => p.ParameterType.MetadataType.Decode(solver.Bits(parameters[p.Name])));
         object? result = broken.Result is null ? null : m.ReturnType.MetadataType.Decode(solver.Bits(broken.Result));
         if (broken.Abstract)
-            return new(method, "UNKNOWN", "Possible violation under callee contracts only: " + broken.Message, inputs, result);
+        {
+            var head = broken.Head?.ToDictionary(p => p.Key, p => p.Value.Type.Decode(solver.Bits(p.Value.Symbol)));
+            var prefix = head == null ? "Possible violation under callee contracts only: " : "Unproved loop obligation: ";
+            return new Report(method, "UNKNOWN", prefix + broken.Message, inputs, result) { LoopHead = head };
+        }
         return new(method, "FAILED", broken.Message, inputs, result);
     }
 }
@@ -67,14 +84,14 @@ internal sealed class Solver : IDisposable
 {
     readonly Process process;
     readonly Timer watchdog;
-    internal Solver()
+    internal Solver(bool integer)
     {
         process = Process.Start(new ProcessStartInfo("z3", "-in -smt2")
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false
         }) ?? throw new InvalidOperationException("Could not start z3");
         watchdog = new Timer(_ => Stop(), null, 20000, Timeout.Infinite);
-        Write("(set-option :timeout 5000)\n(set-option :produce-models true)\n(set-logic QF_BV)");
+        Write("(set-option :timeout 5000)\n(set-option :produce-models true)\n" + (integer ? "(set-logic QF_NIA)" : "(set-logic QF_BV)"));
     }
 
     internal void Write(string command) => process.StandardInput.WriteLine(command);

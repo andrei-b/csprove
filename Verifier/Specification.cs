@@ -6,13 +6,13 @@ namespace MiniRattle.Verification;
 internal sealed class Unsupported(string message) : Exception(message);
 internal sealed class BadContract(string message) : Exception(message);
 
-// Width zero denotes a Boolean. Specification arithmetic grows its signed width
+// Width -1 denotes a mathematical integer, zero a Boolean. Specification arithmetic grows its signed width
 // at each operation so it is exact even when the implementation wraps.
 internal readonly record struct Term(string Text, int Width = 32)
 {
     internal string Extend(int width)
     {
-        if (Width == 0 || width < Width) throw new BadContract("Integer expected");
+        if (Width <= 0 || width < Width) throw new BadContract("Integer expected");
         return width == Width ? Text : $"((_ sign_extend {width - Width}) {Text})";
     }
 
@@ -21,6 +21,11 @@ internal readonly record struct Term(string Text, int Width = 32)
 
     internal static Term Arithmetic(string op, Term a, Term b)
     {
+        if (a.Width == -1 && b.Width == -1)
+        {
+            string math = op switch { "bvadd" => "+", "bvsub" => "-", "bvmul" => "*", _ => throw new Unsupported(op) };
+            return new($"({math} {a.Text} {b.Text})", -1);
+        }
         int w = op == "bvmul" ? a.Width + b.Width : Math.Max(a.Width, b.Width) + 1;
         if (w > 512) throw new Unsupported("Specification exceeds 512 bits");
         return new($"({op} {a.Extend(w)} {b.Extend(w)})", w);
@@ -38,6 +43,8 @@ internal readonly record struct Term(string Text, int Width = 32)
             ">" => "bvsgt", "<=" => "bvsle", ">=" => "bvsge",
             _ => throw new BadContract($"Unexpected operator {token}")
         };
+        if (a.Width == -1 && b.Width == -1)
+            return new($"({(token is "==" or "!=" ? op : token)} {a.Text} {b.Text})", 0);
         if (a.Width == 0 && b.Width == 0 && token is "==" or "!=")
             return new($"({op} {a.Text} {b.Text})", 0);
         int w = Math.Max(a.Width, b.Width);
@@ -53,6 +60,7 @@ internal sealed class Specification
         RegexOptions.CultureInvariant);
     readonly List<string> tokens = [];
     readonly IReadOnlyDictionary<string,Term> names;
+    bool integer;
     int pos;
     string Current => tokens[pos];
     string Take() => tokens[pos++];
@@ -73,14 +81,19 @@ internal sealed class Specification
         tokens.Add("<end>");
     }
 
-    internal static string Parse(string text, IReadOnlyDictionary<string,Term> names)
+    internal static string Parse(string text, IReadOnlyDictionary<string,Term> names, bool integer = false) =>
+        Read(text, names, true, integer).Text;
+
+    internal static Term Read(string text, IReadOnlyDictionary<string,Term> names, bool predicate = false, bool integer = false)
     {
         try
         {
-            var parser = new Specification(text, names);
-            string predicate = parser.Expression().Predicate();
+            var parser = new Specification(text, names) { integer = integer };
+            var term = parser.Expression();
+            if (predicate) term.Predicate();
+            else if (term.Width == 0) throw new BadContract("Integer measure expected");
             if (parser.Current != "<end>") throw new BadContract($"Unexpected {parser.Current}");
-            return predicate;
+            return term;
         }
         catch (BadContract e) { throw new BadContract($"{e.Message} in '{text}'"); }
     }
@@ -112,14 +125,15 @@ internal sealed class Specification
                 if (Take() != ")") throw new BadContract("Missing ')'");
                 return inner;
             case "!": return new($"(not {Atom().Predicate()})", 0);
-            case "-": return Term.Arithmetic("bvsub", new(Term.Literal(0)), Atom());
-            case "int.MaxValue": return new(Term.Literal(int.MaxValue));
-            case "int.MinValue": return new(Term.Literal(int.MinValue));
+            case "-": return Term.Arithmetic("bvsub", integer ? new("0",-1) : new(Term.Literal(0)), Atom());
+            case "int.MaxValue": return integer ? new("2147483647",-1) : new(Term.Literal(int.MaxValue));
+            case "int.MinValue": return integer ? new("(- 2147483648)",-1) : new(Term.Literal(int.MinValue));
             case "true": case "false": return new(part, 0);
         }
         if (names.TryGetValue(part, out var symbol)) return symbol;
         if (part.Contains('.'))
         {
+            if (integer) throw new Unsupported("Use Int32 limits in integer proof");
             var (width, signed) = part.Split('.')[0] switch
             {
                 "byte" => (8, false), "sbyte" => (8, true), "short" => (16, true),
@@ -134,6 +148,7 @@ internal sealed class Specification
         }
         if (ulong.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out ulong value))
         {
+            if (integer) return new(value.ToString(CultureInfo.InvariantCulture),-1);
             int width = value > uint.MaxValue ? 65 : 33;
             return new($"(_ bv{value} {width})", width);
         }

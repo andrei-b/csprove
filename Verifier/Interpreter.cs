@@ -5,7 +5,7 @@ using static MiniRattle.Verification.Term;
 namespace MiniRattle.Verification;
 
 internal sealed class Interpreter(MethodDefinition method, Formula formula,
-    Dictionary<string,string> inputs, string[] ensures, Func<MethodReference, Report> resolve)
+    Dictionary<string,string> inputs, string[] ensures, Func<MethodReference, Report> resolve, List<Loop> loops)
 {
     sealed class State(Instruction first, string[] args, string?[] locals)
     {
@@ -14,9 +14,12 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         internal string?[] Locals = locals;
         internal List<string> Stack = [];
         internal bool Abstract;
+        internal Loop? Active;
+        internal Term Rank;
+        internal Dictionary<string,HeadValue>? Head;
         internal string Path = "true";
         internal State Fork(Instruction target, string path) =>
-            new(target, [.. Args], [.. Locals]) { Stack = [.. Stack], Path = path, Abstract = Abstract };
+            new(target, [.. Args], [.. Locals]) { Stack = [.. Stack], Path = path, Abstract = Abstract, Active = Active, Rank = Rank, Head = Head };
 
         internal string Pop()
         {
@@ -27,6 +30,9 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         }
     }
 
+    Term AsTerm(MetadataType type, string x) => !formula.Integer ? type.Spec(x) :
+        type == MetadataType.Boolean ? new($"(= {x} 1)",0) : new(x,-1);
+    Term Zero => formula.Integer ? new("0",-1) : new(Literal(0));
     readonly Stack<State> work = new();
     int steps;
     internal void Run()
@@ -38,7 +44,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         foreach (var v in body.Variables)
         {
             int width = v.VariableType.MetadataType.StackWidth();
-            if (body.InitLocals) locals[v.Index] = width == 64 ? "#x0000000000000000" : Literal(0);
+            if (body.InitLocals) locals[v.Index] = width == 64 ? "#x0000000000000000" : Zero.Text;
         }
         work.Push(new(body.Instructions.First(), method.Parameters.Select(p => inputs[p.Name]).ToArray(), locals));
         while (work.TryPop(out State? s))
@@ -47,18 +53,29 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
             {
                 if (++steps > 4096) throw new Unsupported("Path exploration limit exceeded");
                 var i = s.Pc ?? throw new Unsupported("Missing return");
+                formula.Head = s.Head;
+                var loop = loops.FirstOrDefault(l => l.Header == i);
+                if (loop != null && AtHeader(s, loop)) break;
+                if (s.Active is {} current && i == current.Body)
+                {
+                    if (s.Stack.Count != 0) throw new Unsupported("Nonempty loop body stack");
+                    formula.Check(s.Path, Term.Binary("<", s.Rank, Zero).Predicate(),
+                        $"IL_{current.Header.Offset:x4} termination: negative measure {current.Contract.Decreases}", null, true);
+                    s.Pc = current.First;
+                    continue;
+                }
                 s.Pc = i.Next;
                 if (i.OpCode.Code == Code.Ret)
                 {
                     if (s.Stack.Count != 1) throw new Unsupported("Invalid return stack");
                     string value = Store(s.Pop(), method.ReturnType.MetadataType);
                     // Contracts refer to the entry arguments, even after starg.
-                    var env = method.Environment(inputs);
-                    env["result"] = method.ReturnType.MetadataType.Spec(value);
+                    var env = method.Parameters.ToDictionary(p => p.Name, p => AsTerm(p.ParameterType.MetadataType, inputs[p.Name]));
+                    env["result"] = AsTerm(method.ReturnType.MetadataType, value);
                     foreach (string spec in ensures)
                     {
-                        string predicate = Specification.Parse(spec, env);
-                        formula.Check(s.Path, $"(not {predicate})", $"IL_{i.Offset:x4} ensures {spec}", value, s.Abstract);
+                        string predicate = Specification.Parse(spec, env, formula.Integer);
+                        formula.Check(s.Path, $"(not {predicate})", $"IL_{i.Offset:x4} {(s.Active == null ? "" : "loop exit ")}ensures {spec}", value, s.Abstract);
                     }
                     break;
                 }
@@ -67,8 +84,72 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         }
     }
 
+    Dictionary<string,Term> LoopEnv(State state, Loop loop)
+    {
+        var env = method.Parameters.ToDictionary(p => p.Name,
+            p => AsTerm(p.ParameterType.MetadataType, state.Args[p.Index]));
+        foreach (var (name,slot) in loop.Names)
+            if (state.Locals[slot] is {} value)
+                env[name] = AsTerm(method.Body.Variables[slot].VariableType.MetadataType,value);
+        return env;
+    }
+
+    // Stop at the second visit. No iteration bound is assumed.
+    bool AtHeader(State state, Loop loop)
+    {
+        if (state.Stack.Count != 0) throw new Unsupported("Nonempty loop header stack");
+        bool back = state.Active == loop;
+        var env = LoopEnv(state,loop);
+        string label = $"IL_{loop.Header.Offset:x4}";
+        foreach (string inv in loop.Contract.Invariants)
+            formula.Check(state.Path, $"(not {Specification.Parse(inv,env,formula.Integer)})",
+                $"{label} {(back ? "preservation" : "initialization")}: {inv}", null, state.Abstract);
+        if (back)
+        {
+            var next = Specification.Read(loop.Contract.Decreases,env,integer:formula.Integer);
+            formula.Check(state.Path, Term.Binary(">=", next, state.Rank).Predicate(),
+                $"{label} termination: no strict decrease in {loop.Contract.Decreases}", null, true);
+            return true;
+        }
+
+        // Universally quantify over the modified locations by introducing fresh free inputs.
+        string Fresh(string id, MetadataType type)
+        {
+            string symbol = $"h{steps}_{id}";
+            formula.Input(symbol,type);
+            return symbol;
+        }
+        foreach (int slot in loop.Locals)
+            state.Locals[slot] = Fresh($"l{slot}", method.Body.Variables[slot].VariableType.MetadataType);
+        foreach (int slot in loop.Args)
+            state.Args[slot] = Fresh($"a{slot}", method.Parameters[slot].ParameterType.MetadataType);
+        env = LoopEnv(state,loop);
+        foreach (string inv in loop.Contract.Invariants)
+            state.Path = formula.Bind($"(and {state.Path} {Specification.Parse(inv,env,formula.Integer)})",true);
+        // Keep the arbitrary induction state separate from the concrete entry arguments.
+        if (!formula.Integer)
+        {
+            var snapshot = new Dictionary<string,HeadValue>();
+            foreach (var (name,slot) in loop.Names)
+                if (state.Locals[slot] is {} local)
+                {
+                    var t = method.Body.Variables[slot].VariableType.MetadataType;
+                    snapshot[name] = new(formula.Bind(local,width:t.StackWidth()), t);
+                }
+            foreach (var p in method.Parameters)
+                snapshot[p.Name] = new(state.Args[p.Index],p.ParameterType.MetadataType);
+            formula.Head = state.Head = snapshot;
+        }
+        state.Active = loop;
+        state.Abstract = true;
+        state.Rank = Specification.Read(loop.Contract.Decreases,env,integer:formula.Integer);
+        return false;
+    }
+
     string Store(string x, MetadataType type)
     {
+        if (formula.Integer)
+            return formula.Bind(type == MetadataType.Boolean ? $"(mod {x} 2)" : x);
         if (formula.Width(x) != type.StackWidth()) throw new Unsupported("Stack width mismatch");
         return formula.Bind(type.Normalize(x), width: type.StackWidth());
     }
@@ -78,14 +159,15 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         Code op = i.OpCode.Code;
         string where = $"IL_{i.Offset:x4}";
         void Push(string v) => s.Stack.Add(v);
-        void Const(int n) => Push(Literal(n));
+        void Const(int n) => Push(!formula.Integer ? Literal(n) : n < 0 ? $"(- {-(long)n})" : n.ToString(System.Globalization.CultureInfo.InvariantCulture));
         void Local(int slot) => Push(s.Locals[slot] ?? throw new Unsupported("Uninitialized local"));
 
         void Save(int slot) => s.Locals[slot] = Store(s.Pop(), method.Body.Variables[slot].VariableType.MetadataType);
         void Branch(string? condition = null)
         {
             var target = (Instruction)i.Operand;
-            if (target.Offset <= i.Offset) throw new Unsupported($"{where} backward branch (loops unsupported)");
+            if (target.Offset <= i.Offset && (s.Active?.Latch != i || target != s.Active.Body))
+                throw new Unsupported($"{where} unexpected backward branch");
             if (condition is null) { s.Pc = target; return; }
             work.Push(s.Fork(target, formula.Bind($"(and {s.Path} {condition})", true)));
             s.Path = formula.Bind($"(and {s.Path} (not {condition}))", true);
@@ -94,9 +176,12 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         string Compare(string cmp)
         {
             string b = s.Pop(), a = s.Pop();
+            if (formula.Integer)
+                cmp = cmp switch { "bvslt" => "<", "bvsgt" => ">", "bvsle" => "<=", "bvsge" => ">=",
+                    "=" or "distinct" => cmp, _ => throw new Unsupported("Unsigned comparison") };
             return $"({cmp} {a} {b})";
         }
-        void Test(string cmp) => Push(formula.Bind($"(ite {Compare(cmp)} #x00000001 #x00000000)"));
+        void Test(string cmp) => Push(formula.Bind($"(ite {Compare(cmp)} {(formula.Integer ? "1 0" : "#x00000001 #x00000000")})"));
         void Trap(string condition, string exception)
         {
             formula.Check(s.Path, condition, $"{where} {exception}", null, s.Abstract);
@@ -105,6 +190,14 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         void Binary(string operation, bool check = false, bool unsigned = false)
         {
             string b = s.Pop(), a = s.Pop();
+            if (formula.Integer)
+            {
+                if (unsigned) throw new Unsupported("Unsigned arithmetic");
+                string v = formula.Bind(Arithmetic(operation, new(a,-1), new(b,-1)).Text);
+                Trap($"(or (< {v} (- 2147483648)) (> {v} 2147483647))", "Int32 range");
+                Push(v);
+                return;
+            }
             int w = formula.Width(a);
             if (w != formula.Width(b)) throw new Unsupported("Mixed stack widths");
             string value = formula.Bind($"({operation} {a} {b})", width:w);
@@ -124,6 +217,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         void ConvertInteger(MetadataType target, bool check, bool fromUnsigned)
         {
             var x = s.Pop();
+            if (formula.Integer) throw new Unsupported("Conversion");
             int source = formula.Width(x), bits = target.Bits();
             var narrowed = Primitive.Resize(x, source, bits, fromUnsigned);
             var y = formula.Bind(Primitive.Resize(narrowed, bits, target.StackWidth(), target.Unsigned()), width:target.StackWidth());
@@ -134,6 +228,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         string IsZero(string cmp)
         {
             string x = s.Pop();
+            if (formula.Integer) return $"({cmp} {x} 0)";
             return $"({cmp} {x} (_ bv0 {formula.Width(x)}))";
         }
 
@@ -141,6 +236,7 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
         {
             case Code.Call:
             {
+                if (formula.Integer) throw new Unsupported("Call");
                 var contract = resolve((MethodReference)i.Operand);
                 var target = (MethodDefinition)i.Operand;
                 var env = new Dictionary<string,Term>();
@@ -191,8 +287,9 @@ internal sealed class Interpreter(MethodDefinition method, Formula formula,
             case Code.Sub_Ovf_Un: Binary("bvsub", true, true); break;
             case Code.Mul_Ovf_Un: Binary("bvmul", true, true); break;
             case Code.Div_Un: Binary("bvudiv"); break;
-            case Code.Ldc_I8: Push($"#x{unchecked((ulong)(long)i.Operand):x16}"); break;
+            case Code.Ldc_I8: if (formula.Integer) throw new Unsupported("Int64"); Push($"#x{unchecked((ulong)(long)i.Operand):x16}"); break;
             case Code.Neg: case Code.Not:
+                if (formula.Integer) throw new Unsupported("Unary instruction");
                 var operand = s.Pop();
                 Push(formula.Bind($"({(op == Code.Neg ? "bvneg" : "bvnot")} {operand})", width:formula.Width(operand)));
                 break;

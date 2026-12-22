@@ -152,3 +152,131 @@ public static class Boundaries
     [MiniRattle.Ensures("result >= 0")]
     public static ulong DivThree(ulong n) => n / 3UL;
 }
+
+public static class LoopTests
+{
+    [Ensures("true")]
+    public static int BadInit(int n)
+    {
+        while (n > 0)
+        {
+            Contract.Invariant("n >= 0");
+            Contract.Decreases("n");
+            n--;
+        }
+        return n;
+    }
+
+    [Requires("n >= 0"), Ensures("true")]
+    public static int BadStep(int n)
+    {
+        while (n > 0)
+        {
+            Contract.Invariant("n >= 0");
+            Contract.Decreases("n");
+            n -= 2;
+        }
+        return n;
+    }
+
+    [Requires("n >= 0"), Ensures("result == 0")]
+    public static int WeakExit(int n)
+    {
+        while (n > 0)
+        {
+            Contract.Invariant("true");
+            Contract.Decreases("n");
+            n--;
+        }
+        return n;
+    }
+
+    [Requires("n >= 0"), Ensures("true")]
+    public static int FlatRank(int n)
+    {
+        while (n > 0)
+        {
+            Contract.Invariant("n >= 0");
+            Contract.Decreases("1");
+            n--;
+        }
+        return n;
+    }
+
+    [Requires("n >= 0"), Ensures("true")]
+    public static int NegativeRank(int n)
+    {
+        while (n > 0)
+        {
+            Contract.Invariant("n >= 0");
+            Contract.Decreases("n - 2");
+            n--;
+        }
+        return n;
+    }
+
+    [Ensures("true")]
+    public static int NoRank(int n)
+    {
+        while (n > 0)
+        {
+            Contract.Invariant("true");
+            n--;
+        }
+        return n;
+    }
+
+    [Ensures("true")]
+    public static int BoolRank(int n)
+    {
+        while (n > 0)
+        {
+            Contract.Invariant("true");
+            Contract.Decreases("n > 0");
+            n--;
+        }
+        return n;
+    }
+
+    [Requires("n >= 0"), Ensures("result == 0")]
+    public static int Stalled(int n)
+    {
+        while (n > 0)
+        {
+            Contract.Invariant("n >= 0");
+            Contract.Decreases("n");
+            if (n != 7) n--;
+        }
+        return n;
+    }
+
+    [Requires("n >= 0 && m >= 0"), Ensures("result == 0")]
+    public static int Sequential(int n, int m)
+    {
+        while (n > 0)
+        {
+            Contract.Invariant("n >= 0");
+            Contract.Decreases("n");
+            n--;
+        }
+        while (m > 0)
+        {
+            Contract.Invariant("m >= 0");
+            Contract.Decreases("m");
+            m--;
+        }
+        return n + m;
+    }
+
+    [Requires("n >= 0"), Ensures("true")]
+    public static int Wrapped(int n)
+    {
+        while (n > 0)
+        {
+            Contract.Invariant("n >= 0 && n * 1 == n");
+            Contract.Decreases("n");
+            n = unchecked(n + 1);
+        }
+        return n;
+    }
+}

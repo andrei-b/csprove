@@ -2,11 +2,43 @@
 
 A C# contract verifier inspired by Rattle.
 
-## MiniRattle 0.3
+## MiniRattle 0.4
 
 See [the Windows demo, SQLite and MCP guide](Agent.md) for the new features.
 
-A small C# experiment in verifying contracts on compiled .NET methods. Mono.Cecil reads the CIL from a DLL. The verifier symbolically follows forward branches and asks Z3 whether any allowed input violates the contract or raises a modeled exception. It never invokes the target methods. The separate test program calls known fixtures to replay counterexamples.
+A small C# experiment in verifying contracts on compiled .NET methods. Mono.Cecil reads the CIL from a DLL. The verifier symbolically follows branches and checks annotated loops by induction and asks Z3 whether any allowed input violates the contract or raises a modeled exception. It never invokes the target methods. The separate test program calls known fixtures to replay counterexamples.
+
+## Loop verification
+
+Build the solution and run Loops.cmd on Windows, or run the following command from the project root.
+
+    dotnet Verifier/bin/Release/net8.0/Verifier.dll Samples/bin/Release/net8.0/Samples.dll --method Loops.Sum --json
+
+[Loops.cs](Samples/Loops.cs) includes a triangular sum, a counter, a countdown and a verified caller. Place markers at the beginning of a while body. They describe the state **before the guard**, including the zero-iteration case.
+
+```csharp
+[Requires("n >= 0 && n <= 10000")]
+[Ensures("result * 2 == n * (n + 1)")]
+public static int Sum(int n)
+{
+    int sum = 0, i = 0;
+    while (i < n)
+    {
+        Contract.Invariant("0 <= i && i <= n");
+        Contract.Invariant("2 * sum == i * (i + 1)");
+        Contract.Decreases("n - i");
+        i++;
+        sum += i;
+    }
+    return sum;
+}
+```
+
+The verifier checks initialization, then replaces every location written in the loop with an arbitrary typed value satisfying the invariants. Each continuing path must preserve the invariants and strictly decrease the integer measure. The measure must be nonnegative whenever the guard enters the body. Exit paths must establish the method contract. No iteration limit is used as a proof. An unproved inductive step returns UNKNOWN because the hypothetical state may be unreachable. A concrete initialization violation can return FAILED.
+
+Use a matching portable PDB beside the DLL for named locals. Alternatively put `Contract.Bind("i", i);` and `Contract.Bind("sum", sum);` before the invariants. Explicit bindings replace symbol lookup and take direct Int32 local loads. Loop parameters refer to their current values. Method postconditions still use entry values. The marker methods have empty runtime bodies.
+
+Version 0.4 supports sequential single-entry loops compiled with a jump to the guard and one conditional back edge to the body. Nested loops, multiple back edges, missing annotations and unsupported layouts return UNKNOWN. A malformed annotation can return INVALID. Keep both assembly and symbols trusted. For nonlinear Int32 invariants the verifier first tries mathematical integers with separate range checks for arithmetic. When that proof is inconclusive, it retries with bit vectors. Solver limits still apply.
 
 ## Typed contracts
 
@@ -99,13 +131,13 @@ For your own project, add a reference to Contracts/Contracts.csproj, import Mini
 | PROVED | Preconditions are satisfiable and Z3 found the disjunction of all modeled failures unsatisfiable. |
 | FAILED | A concrete input violates a call precondition or an Ensures clause or triggers a modeled exception. The first reported failure is one witness, which can vary by solver version. |
 | INVALID | A contract is malformed, missing a postcondition or has inconsistent preconditions. |
-| UNKNOWN | A potential violation after a summarized call, unsupported code, resource cap or inconclusive solver response. |
+| UNKNOWN | An unproved inductive obligation, a potential violation after a summarized call, unsupported code, resource cap or inconclusive solver response. |
 
 Exit codes are 0 when all selected methods are proved, 1 for counterexamples and 2 for invalid or unknown results, no matches or operational errors. Code 2 takes precedence in a mixed run. JSON outputs an array of method reports. Read Status before using any contract as a summary. Recheck the exact build after edits. A fatal tool error is written to stderr with exit code 2.
 
 ## Scope and trust
 
-This prototype assumes ordinary, valid, compiler-generated CIL from trusted projects. It handles static, non-generic integer and Boolean methods, arguments and locals, constants, comparisons, selected bitwise operations and forward branches. The exact opcode list is in Verifier/Interpreter.cs. External, recursive or unverified calls, fields, arrays, loops, switch instructions, exception handlers, heap effects and other unsupported instructions lead to UNKNOWN, even when a path may be infeasible. Compiler optimization can change the emitted opcodes.
+This prototype assumes ordinary, valid, compiler-generated CIL from trusted projects. It handles static, non-generic integer and Boolean methods, arguments and locals, constants, comparisons, selected bitwise operations and forward branches. The exact opcode list is in Verifier/Interpreter.cs. External, recursive or unverified calls, fields, arrays, unsupported loop shapes, switch instructions, exception handlers, heap effects and other unsupported instructions lead to UNKNOWN, even when a path may be infeasible. Compiler optimization can change the emitted opcodes.
 
 The verifier reasons from method entry. It assumes type initialization succeeded and ignores external failures such as process termination. No proof covers callers, source-to-CIL translation, the CLR, JIT, machine code or the verifier itself. The implementation trusts Mono.Cecil, the symbolic interpreter, the contract parser and Z3. It produces solver verdicts without independently checked proof certificates. Use this as a learning tool.
 

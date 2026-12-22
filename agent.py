@@ -28,12 +28,18 @@ TOOLS = {
     "verify_changes": "Scan the configured assembly. Reuse unchanged proofs and summarize outcomes.",
     "verify_method": "Check a method and its dependencies from scratch and return its report.",
     "get_contract": "Read the current build's contract and verification status.",
+    "get_invariants": "Read loop headers, invariant predicates and termination measures.",
+    "get_obligations": "Read generated proof obligation descriptions and the method verdict.",
     "get_dependencies": "Read direct calls encountered during verification.",
     "get_counterexample": "Read the recorded failure or possible witness and its status.",
 }
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def build_id(target):
+    symbols = target.with_suffix(".pdb")
+    return digest(target) + ":" + (digest(symbols) if symbols.exists() else "no-pdb")
 
 def engine():
     return ":".join(map(digest, [BIN / "Verifier.dll", BIN / "Mono.Cecil.dll",
@@ -60,7 +66,7 @@ class Index:
         """)
 
     def verify(self, method=None, fresh=False):
-        build, version = digest(self.target), engine()
+        build, version = build_id(self.target), engine()
         keys = [] if fresh else [x[0] for x in self.db.execute(
             "SELECT DISTINCT proof FROM verification WHERE engine=? AND status='PROVED' AND proof IS NOT NULL", (version,))]
         env = dict(os.environ, DOTNET_ROOT=str(DOTNET.parent), DOTNET_NOLOGO="1",
@@ -76,7 +82,7 @@ class Index:
         reports = json.loads(proc.stdout)
         if not reports:
             raise ValueError("No matching annotated method")
-        if (build, version) != (digest(self.target), engine()):
+        if (build, version) != (build_id(self.target), engine()):
             raise RuntimeError("Build changed during verification. Retry.")
         with self.db:
             self.db.executemany("INSERT OR REPLACE INTO verification VALUES(?,?,?,?,?,?,?)",
@@ -100,11 +106,12 @@ class Index:
             return self.verify(method, fresh=True)
         rows = self.db.execute("""SELECT report FROM verification WHERE build=? AND engine=?
              AND (method=? OR signature=?) ORDER BY signature""",
-             (digest(self.target), engine(), method, method)).fetchall()
+             (build_id(self.target), engine(), method, method)).fetchall()
         if not rows:
             raise ValueError("No current report. Run verify_method or verify_changes.")
         fields = {"get_contract":["Parameters","ParameterTypes","ReturnType","Requires","Ensures"],
-                  "get_dependencies":["Dependencies"], "get_counterexample":["ParameterTypes","ReturnType","Inputs","Result"]}[tool]
+                  "get_invariants":["Loops"], "get_obligations":["Obligations"],
+                  "get_dependencies":["Dependencies"], "get_counterexample":["ParameterTypes","ReturnType","Inputs","Result","LoopHead"]}[tool]
         return [{k:r[k] for k in ["Signature","Status","Detail"]+fields}
                 for r in map(lambda row: json.loads(row[0]), rows)]
 
@@ -123,7 +130,7 @@ def serve(index):
             if action == "initialize":
                 v = p.get("protocolVersion")
                 reply["result"] = dict(protocolVersion=v if v in versions else versions[0],
-                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"0.3.0"})
+                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"0.4.0"})
             elif action == "ping":
                 reply["result"] = {}
             elif action == "tools/list":

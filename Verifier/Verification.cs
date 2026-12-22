@@ -13,6 +13,9 @@ public sealed record Report(string Method, string Status, string Detail,
     [JsonIgnore] public int? Result => ReturnValue as int?;
     public string[] ParameterTypes { get; init; } = [];
     public string ReturnType { get; init; } = "";
+    public Dictionary<string,object>? LoopHead { get; init; }
+    public LoopContract[] Loops { get; init; } = [];
+    public string[] Obligations { get; init; } = [];
     public string Signature { get; init; } = "";
     public string[] Dependencies { get; init; } = [];
     public string? ProofKey { get; init; }
@@ -29,7 +32,11 @@ public static class Checker
 
     public static List<Report> Verify(string file, string? filter = null, IReadOnlySet<string>? trustedProofs = null)
     {
-        using var module = ModuleDefinition.ReadModule(file);
+        using var module = ModuleDefinition.ReadModule(file, new ReaderParameters
+        {
+            ReadSymbols = true, SymbolReaderProvider = new Mono.Cecil.Cil.DefaultSymbolReaderProvider(false),
+            ThrowIfSymbolsAreNotMatching = false
+        });
         var registry = module.GetTypes().SelectMany(t => t.Methods)
             .Where(m => m.CustomAttributes.Any(a => a.AttributeType.FullName is Requires or Ensures))
             .ToHashSet();
@@ -56,6 +63,8 @@ public static class Checker
             string name = Name(m);
             var attributes = m.CustomAttributes;
             string[] pre = [], post = [];
+            List<Loop> loops = [];
+            var f = new Formula();
             Report report;
             try
             {
@@ -72,19 +81,36 @@ public static class Checker
                 pre = Read(Requires);
                 post = Read(Ensures);
                 if (post.Length == 0) throw new BadContract("Missing Ensures");
-                var f = new Formula();
-                var names = m.Parameters.ToDictionary(p => p.Name, p => $"a{p.Index}");
-                foreach (var p in m.Parameters) f.Input(names[p.Name], p.ParameterType.MetadataType);
-                var env = m.Environment(names);
-                foreach (string spec in pre) f.Assume(Specification.Parse(spec, env));
-                new Interpreter(m, f, names, post, Resolve).Run();
-                report = f.Solve(name, m, names, trustedProofs);
+                loops = ControlFlowGraph.Discover(m);
+                Report Check(bool integer)
+                {
+                    f = new Formula { Integer = integer };
+                    var names = m.Parameters.ToDictionary(p => p.Name, p => $"a{p.Index}");
+                    foreach (var p in m.Parameters) f.Input(names[p.Name], p.ParameterType.MetadataType);
+                    var env = integer ? names.ToDictionary(x => x.Key,x => new Term(x.Value,-1)) : m.Environment(names);
+                    foreach (string spec in pre) f.Assume(Specification.Parse(spec, env, integer));
+                    new Interpreter(m, f, names, post, Resolve, loops).Run();
+                    return f.Solve(name, m, names, trustedProofs);
+                }
+                // A proof over integers is sufficient only if every reachable arithmetic result fits.
+                // Any failure, unsupported instruction or timeout falls back to the bit-vector model.
+                if (loops.Any(l => l.Contract.Invariants.Any(i => i.Contains('*'))) &&
+                    m.ReturnType.MetadataType == MetadataType.Int32 &&
+                    m.Parameters.All(p => p.ParameterType.MetadataType == MetadataType.Int32) &&
+                    m.Body.Variables.All(v => v.VariableType.MetadataType is MetadataType.Int32 or MetadataType.Boolean))
+                {
+                    try { report = Check(true); }
+                    catch (Unsupported) { report = Check(false); }
+                }
+                else report = Check(false);
             }
             catch (Unsupported e) { report = new(name, "UNKNOWN", e.Message); }
             catch (BadContract e) { report = new(name, "INVALID", e.Message); }
             active.Remove(m);
             return done[m] = report with
             {
+                Loops = loops.Select(l => l.Contract).ToArray(),
+                Obligations = f.Checks.Select(c => c.Message).ToArray(),
                 ParameterTypes = m.Parameters.Select(p => p.ParameterType.FullName).ToArray(),
                 ReturnType = m.ReturnType.FullName,
                 Signature = m.FullName,
