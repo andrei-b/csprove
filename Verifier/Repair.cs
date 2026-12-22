@@ -15,7 +15,7 @@ public sealed record RepairReport(string Signature, string Status, string Diagno
     string? File = null, int? Line = null, string? Expression = null, string? SourceHash = null,
     List<RepairTrial>? Trials = null, string? Replacement = null, string? Backup = null);
 
-public static partial class Checker
+internal static class RepairEngine
 {
     // Prove both implementations agree wherever the old implementation returned normally
     // and satisfied every declared postcondition. The new implementation has a separate
@@ -122,8 +122,8 @@ public static partial class Checker
     {
         if (apply && (diagnose || replacement == null))
             throw new ArgumentException("Apply requires an explicit replacement expression.");
-        using var module = Open(file);
-        var original = Analyze(module,method).SingleOrDefault()
+        using var module = Checker.Open(file);
+        var original = Checker.Analyze(module,method).SingleOrDefault()
             ?? throw new ArgumentException("Select one contract method, using its full signature if overloaded.");
         var response = new RepairReport(original.Signature,"NOT_APPLICABLE",Diagnosis(original),original);
         if (original.Status != "FAILED") return response;
@@ -190,7 +190,7 @@ public static partial class Checker
             }
             image.Position=0;
             using var preview = ModuleDefinition.ReadModule(image);
-            var after = Analyze(preview,original.Signature).SingleOrDefault();
+            var after = Checker.Analyze(preview,original.Signature).SingleOrDefault();
             if (after == null || !after.Requires.SequenceEqual(original.Requires) ||
                 !after.Ensures.SequenceEqual(original.Ensures) || !after.Parameters.SequenceEqual(original.Parameters))
             {

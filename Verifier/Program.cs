@@ -47,7 +47,7 @@ try
         if (diagnose == repair || method == null || sources == null || infer || reuse || obligation != null ||
             candidate != null || (diagnose && (replacement != null || apply)))
             throw new ArgumentException("Select --diagnose or --repair, --method and --sources.");
-        var r = Checker.Repair(args[0],method,sources,replacement,diagnose,apply);
+        var r = RepairEngine.Repair(args[0],method,sources,replacement,diagnose,apply);
         if (json) Console.WriteLine(JsonSerializer.Serialize(r,new JsonSerializerOptions{WriteIndented=true}));
         else
         {
@@ -122,9 +122,8 @@ try
                 (r.ReturnValue is {} n ? $" -> result={n}" : r.Detail.Contains("Exception") ? " -> throws" : ""));
         }
     }
-    if (reports.Count == 0) { if (!msbuild) Console.Error.WriteLine("No matching annotated methods"); return 2; }
-    if (reports.Any(r => r.Status is "UNKNOWN" or "INVALID")) return 2;
-    return reports.Any(r => r.Status == "FAILED") ? 1 : 0;
+    if (reports.Count == 0 && !msbuild) Console.Error.WriteLine("No matching annotated methods");
+    return new CSProve.VerificationResult(reports).ExitCode;
 }
 catch (System.ComponentModel.Win32Exception e)
 {

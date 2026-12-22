@@ -34,13 +34,13 @@ public sealed record Report(string Method, string Status, string Detail,
     public string[] Ensures { get; init; } = [];
 }
 
-public static partial class Checker
+internal static partial class Checker
 {
     const string Requires = "MiniRattle.RequiresAttribute";
     const string Modifies = "MiniRattle.ModifiesAttribute";
     const string Ensures = "MiniRattle.EnsuresAttribute";
 
-    static ModuleDefinition Open(string file) => ModuleDefinition.ReadModule(file, new ReaderParameters
+    internal static ModuleDefinition Open(string file) => ModuleDefinition.ReadModule(file, new ReaderParameters
     {
         ReadSymbols = true, SymbolReaderProvider = new Mono.Cecil.Cil.DefaultSymbolReaderProvider(false),
         ThrowIfSymbolsAreNotMatching = false
@@ -53,7 +53,7 @@ public static partial class Checker
     }
 
     // A proposed assertion is private to this one analysis. Dependencies always use their declared contracts.
-    static List<Report> Analyze(ModuleDefinition module, string? filter, IReadOnlySet<string>? trustedProofs = null,
+    internal static List<Report> Analyze(ModuleDefinition module, string? filter, IReadOnlySet<string>? trustedProofs = null,
         int? obligation = null, MethodDefinition? targetMethod = null, Proposal? proposal = null)
     {
         var registry = module.GetTypes().SelectMany(t => t.Methods)

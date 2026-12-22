@@ -52,7 +52,7 @@ def build_id(target):
     return digest(target) + ":" + (digest(symbols) if symbols.exists() else "no-pdb")
 
 def engine():
-    return ":".join(map(digest, [BIN / "Verifier.dll", BIN / "Mono.Cecil.dll",
+    return ":".join(map(digest, [BIN / "Verifier.dll", BIN / "CSProve.Verification.dll", BIN / "Mono.Cecil.dll",
                                  Z3, *Z3.parent.glob("libz3.*")]))
 
 class Index:

@@ -228,6 +228,16 @@ Assert(Checker.Infer(file,"Fixtures.Vacuous","true").Candidates.Single().Status=
 Assert(Checker.Infer(file,"Fixtures.Loop","true").Candidates.Single().Status=="UNKNOWN", "No unsupported proof");
 Assert(Checker.Verify(sampleFile,"Discovery.Larger").Count==0, "Inference is isolated");
 Assert(Checker.Verify(sampleFile,"Examples.BrokenAdd").Single().Status=="FAILED", "Original failure preserved");
+var proved = CSProve.ContractVerifier.Verify(sampleFile, "Examples.Max");
+Assert(proved.Succeeded && proved.Methods.Single().Verdict == CSProve.Verdict.Proved, "Public API success");
+var failed = CSProve.ContractVerifier.Verify(sampleFile, "Everyday.BrokenShipping");
+Assert(!failed.Succeeded && failed.ExitCode == 1 && failed.Methods.Single().Evidence.Inputs!["subtotal"] == 5000,
+    "Public API counterexample");
+Assert(CSProve.ContractVerifier.Verify(file, "Fixtures.Typo").Methods.Single().Verdict == CSProve.Verdict.Invalid,
+    "Public API invalid");
+Assert(CSProve.ContractVerifier.Verify(file, "Fixtures.Loop").Methods.Single().Verdict == CSProve.Verdict.Unknown,
+    "Public API unsupported");
+Assert(CSProve.ContractVerifier.Verify(file, "Absent").ExitCode == 2, "Public API empty selection");
 Console.WriteLine($"PASS: {count} assertions, {results.Count} methods checked");
 
 

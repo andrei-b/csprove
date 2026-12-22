@@ -4,6 +4,8 @@
     <!-- Use the compiler shipped with the SDK. No analyzer or project evaluation is needed. -->
     <Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.dll" />
     <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll" />
-    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+    <Compile Remove="*.cs" />
+    <Compile Include="Program.cs;Repair.cs" />
+    <ProjectReference Include="../Verification/CSProve.Verification.csproj" />
   </ItemGroup>
 </Project>

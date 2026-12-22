@@ -13,7 +13,7 @@ public sealed record Inference(string Method, string Signature, string Origin, s
     string[] Requires, string[] DeclaredEnsures, string[] Modifies, Dictionary<string,string[]> ClassInvariants,
     List<Candidate> Candidates);
 
-public static partial class Checker
+internal static partial class Checker
 {
     public static Inference Infer(string file, string method, string? candidate = null)
     {

@@ -8,6 +8,25 @@ See [the Windows demo, SQLite and MCP guide](Agent.md) for the new features.
 
 A small C# experiment in verifying contracts on compiled .NET methods. Mono.Cecil reads the CIL from a DLL. The verifier symbolically follows branches and checks annotated loops by induction and asks Z3 whether any allowed input violates the contract or raises a modeled exception. It never invokes the target methods. The separate test program calls known fixtures to replay counterexamples.
 
+## .NET verification API
+
+Reference Verification/CSProve.Verification.csproj from a .NET 8 project and install Z3 on PATH. The public entry point checks compiled IL without executing target methods. It always starts a fresh verification.
+
+    using CSProve;
+
+    var run = ContractVerifier.Verify("Samples.dll", "Everyday.BrokenShipping");
+    foreach (var method in run.Methods)
+    {
+        Console.WriteLine($"{method.Verdict} {method.Signature} {method.Detail}");
+        if (method.Verdict == Verdict.Failed)
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(method.Evidence.Values));
+    }
+    return run.ExitCode;
+
+Omit the second argument to scan all annotated methods. A qualified name can match multiple overloads. Use the full signature returned by MethodResult.Signature to select one. MethodResult exposes the obligations and optional source location. Evidence contains the detailed report including entry state, loop witnesses and bounds. An Unknown result can include a hypothetical loop state.
+
+Succeeded requires at least one match and every verdict to be Proved. ExitCode is 1 for failed proofs and 2 for an empty selection, invalid contract or unknown outcome. Code 2 takes precedence over 1. File loading and solver launch errors propagate as exceptions.
+
 ## Visual Studio and continuous verification
 
 Open MiniRattle.sln in Visual Studio 2022 17.8 or later with the .NET 8 SDK. Build the solution once. Samples imports [CSProve.targets](build/CSProve.targets), which adds a Roslyn analyzer to the project. Try changing a parameter name inside an Ensures string and check the Error List. Undo the edit after trying it.
