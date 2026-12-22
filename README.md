@@ -32,17 +32,17 @@ The local feed is then artifacts/packages. For a new consumer project, save this
 
 Install the command in a dedicated directory and add the contract attributes and C# analyzer to the project. Replace MyProject with your project name.
 
-    dotnet tool install CSProve.Tool --version 1.3.0 --tool-path ./tools-local --configfile NuGet.Config
+    dotnet tool install CSProve.Tool --version 1.3.1 --tool-path ./tools-local --configfile NuGet.Config
     ./tools-local/csprove --version
     ./tools-local/csprove --help
-    dotnet add MyProject.csproj package CSProve.Contracts --version 1.3.0
+    dotnet add MyProject.csproj package CSProve.Contracts --version 1.3.1
     dotnet build MyProject.csproj -c Release
     ./tools-local/csprove bin/Release/net8.0/MyProject.dll
     ./tools-local/csprove bin/Release/net8.0/MyProject.dll --json
 
 For programmatic verification, add CSProve.Verification from the same feed. Keep NuGet.org enabled for Mono.Cecil 0.11.6 or provide that dependency in your offline feed.
 
-    dotnet add MyProject.csproj package CSProve.Verification --version 1.3.0
+    dotnet add MyProject.csproj package CSProve.Verification --version 1.3.1
 
 ## Search for a concrete counterexample
 
@@ -72,6 +72,39 @@ Search supports static int methods with up to eight int or read-only int[] param
 | NOT_FOUND | 0 | No failure found within these bounds. This cannot establish correctness. |
 | OUT_OF_DOMAIN | 2 | Preconditions or input limits exclude the selection |
 | INVALID or UNKNOWN | 2 | Malformed contract, unsupported operation or incomplete search |
+
+## Solver integration and checked evidence (1.3.1)
+
+The default backend starts z3 -in -smt2 for each method. The native backend calls libz3 through .NET interop and uses the same SMT-LIB encoding. Both check that the preconditions are satisfiable before checking for any violation. The native backend reuses a context per logic within one verification request and resets assertions and declarations between methods. Bounded counterexample minimization uses incremental push and pop scopes in its own subprocess.
+
+Use the installed command below or substitute dotnet Verifier/bin/Release/net8.0/Verifier.dll. The examples assume the repository root and a Release build.
+
+    csprove Advanced/bin/Release/net8.0/Advanced.dll --solver native --profile
+    csprove Samples/bin/Release/net8.0/Samples.dll --method Examples.Abs --core
+    csprove Samples/bin/Release/net8.0/Samples.dll --method Examples.Max --cross-check --export-smt2 max.smt2
+    z3 max.smt2
+    cvc5 --lang=smt2 max.smt2
+
+- **--solver native** requires a matching native Z3 shared library on the system loader path. CSProve does not bundle this library. Use the process backend for isolation. A native solver crash can affect the host.
+- **--profile** records the logic, backend, context reuse, number of solver checks, check time in milliseconds and model requests for the final encoding of each method. Timings exclude program translation, startup, model extraction and evidence generation.
+- **--cross-check** requires cvc5 on PATH. It sends both the domain and violation queries to cvc5 as well as Z3. Inconclusive answers, errors and disagreements cannot produce successful verification. Models come from Z3. This compares satisfiability, not individual assignments.
+- **--export-smt2 FILE** saves the combined violation query for one method. Add --obligation N to select its one-based obligation. Files are created without overwriting existing evidence. The exported query omits solver-specific timeout settings, so configure resource limits when replaying it. SAT means that the selected violation is feasible in the encoding. UNSAT for a single obligation does not prove the entire method.
+- **--core** runs the selected query again with named assertions using the Z3 executable. UnsatCore identifies a sufficient, potentially nonminimal subset of requirements, obligation definitions and symbolic equations. It is available only for unsatisfiable queries.
+- These options apply to ordinary verification. Inference, repair and bounded search retain the default solver. Use --json to capture structured results. The solver profile is also available from the typed API via method.Evidence.SolverProfile.
+
+    var options = new CSProve.SolverOptions(CSProve.SolverBackend.Native, CrossCheck: true, Profile: true);
+    var result = CSProve.ContractVerifier.Verify("Samples.dll", "Examples.Max", options);
+
+### Independently check a proof
+
+The optional certificate pipeline uses cvc5 to produce a CPC proof and Ethos to check it. Tested with Z3 4.12.2, cvc5 1.5.0 and Ethos 0.3.0. Install trusted cvc5 and ethos executables on PATH and keep the full proofs/eo directory from the matching cvc5 source release. Supply its cpc/Cpc.eo signature using --signature or CSPROVE_CPC_SIGNATURE.
+
+    csprove Samples/bin/Release/net8.0/Samples.dll --method Examples.Max --certificate max-proof --signature tools/eo/cpc/Cpc.eo
+    ethos --include=tools/eo/cpc/Cpc.eo --reference=max-proof/query.smt2 --require-proof-of-false max-proof/proof.cpc
+
+Use a new directory. CSProve requires a PROVED method, disables trusted proof steps in the cvc5 printer and requires Ethos to derive false against the original query. Only an accepted proof produces a directory. Proof generation can fail on unsupported theories, large output or a timeout. The certificate covers the specified SMT query only. It does not certify the CIL translation, precondition satisfiability, or proofs of dependencies. Use --cross-check to also check satisfiability of the domain with cvc5.
+
+Run python Tests/test_solvers.py for the default tests. Add --native --cross-check --signature tools/eo/cpc/Cpc.eo to exercise the optional tools and rejection of mismatched evidence.
 
 ## .NET verification API
 
@@ -461,9 +494,9 @@ Exit codes are 0 when all selected methods are proved, 1 for counterexamples and
 
 This prototype assumes ordinary, valid, compiler-generated CIL from trusted projects. It handles static, non-generic integer and Boolean methods, arguments and locals, constants, comparisons, selected bitwise operations and forward branches. The exact opcode list is in Verifier/Interpreter.cs. Unmodeled external calls, unsupported recursion or unverified calls, static fields, unsupported collection operations, unsupported loop shapes, switch instructions, exception handlers, unsupported heap effects and other unsupported instructions lead to UNKNOWN, even when a path may be infeasible. Compiler optimization can change the emitted opcodes.
 
-The verifier reasons from method entry. It assumes type initialization succeeded and ignores external failures such as process termination. No proof covers callers, source-to-CIL translation, the CLR, JIT, machine code or the verifier itself. The implementation trusts Mono.Cecil, the symbolic interpreter, the contract parser and Z3. It produces solver verdicts without independently checked proof certificates. Use this as a learning tool.
+The verifier reasons from method entry. It assumes type initialization succeeded and ignores external failures such as process termination. No proof covers callers, source-to-CIL translation, the CLR, JIT, machine code or the verifier itself. The implementation trusts Mono.Cecil, the symbolic interpreter, the contract parser and Z3. Independent checking of a selected violation query is available through --certificate. Use this as a learning tool.
 
-For predictable resource use, each method has a 4096-step exploration cap, 512 obligations, a 10-second timeout per solver check and a 20-second solver process watchdog. Contracts have length, token count and arithmetic width limits. An interrupted solver process can cause a tool error. No incomplete verification counts as success.
+For predictable resource use, each method has a 4096-step exploration cap, 512 obligations, a 10-second timeout per solver check and a 20-second session watchdog (a cooperative interrupt for native Z3). Contracts have length, token count and arithmetic width limits. An interrupted solver process can cause a tool error. No incomplete verification counts as success.
 
 ## Source map
 
@@ -479,7 +512,9 @@ For predictable resource use, each method has a 4096-step exploration cap, 512 o
 | Verifier/Quantifiers.cs | Array terms, definedness, quantifiers and factorial |
 | Verifier/Primitive.cs | Storage widths, signedness and decoding |
 | Verifier/Interpreter.cs | CIL stack, locals, paths and exception conditions |
-| Verifier/Formula.cs | SMT-LIB generation, Z3 protocol and model extraction |
+| Verifier/Formula.cs | SMT-LIB generation and witness extraction |
+| Verifier/Solvers.cs and NativeZ3.cs | Solver sessions, profiling, incremental queries and cross-checks |
+| Verifier/SolverEvidence.cs | SMT exports, unsat cores and independently checked CPC proofs |
 | Verifier/Program.cs | CLI, JSON and process exit codes |
 | Samples/Examples.cs | Four valid and three intentionally failing examples |
 | Samples/Everyday.cs | Five broken methods paired with their fixes |

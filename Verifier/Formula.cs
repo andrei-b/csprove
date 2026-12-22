@@ -1,7 +1,5 @@
 using Mono.Cecil;
-using System.Diagnostics;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace MiniRattle.Verification;
 
@@ -15,6 +13,9 @@ internal sealed record TracePoint(int Offset, Dictionary<string,string> Symbols)
 
 internal sealed partial class Formula
 {
+    internal CSProve.SolverOptions Options { get; init; } = new();
+    internal NativeContexts? Native { get; init; }
+    internal SolverProfile? Profile { get; private set; }
     internal int? Unroll { get; init; }
     internal List<TracePoint>? Trace;
     internal Dictionary<string,TracePoint[]> Traces { get; } = [];
@@ -32,8 +33,9 @@ internal sealed partial class Formula
     internal bool Submitted { get; private set; }
     internal string? Query(int? id)
     {
-        if (id is not int n || !Submitted || n < 1 || n > Checks.Count) return null;
-        return $"(set-option :timeout {Solver.TimeoutMs})\n(set-logic {Logic})\n{script}(assert {Checks[n-1].Failure})\n(check-sat)\n";
+        if (!Submitted || id is not int n || n < 0 || n > Checks.Count) return null;
+        string failure = n == 0 ? $"(or {string.Join(" ",Checks.Select(c => c.Failure))})" : Checks[n-1].Failure;
+        return $"(set-logic {Logic})\n{script}(assert {failure})\n(check-sat)\n".ReplaceLineEndings("\n");
     }
 
     internal bool Extended { get; set; }
@@ -71,7 +73,14 @@ internal sealed partial class Formula
         script.AppendLine($"(declare-const {name} (_ BitVec {width}))");
         if (type.Bits() < width) Assume($"(= {name} {type.Normalize(name)})");
     }
-    internal void Assume(string expr) => script.AppendLine($"(assert {expr})");
+    internal Dictionary<int,string> Labels { get; } = [];
+    int assertions;
+    internal void Assume(string expr, string? label = null)
+    {
+        if (label != null) Labels[assertions] = label;
+        assertions++;
+        script.AppendLine($"(assert {expr})");
+    }
     internal string Bind(string expr, bool boolean = false, int width = 32)
     {
         string name = $"v{next++}";
@@ -87,6 +96,7 @@ internal sealed partial class Formula
         if (Writable is {} root)
             collectionSnapshots[Checks.Count+1] = CurrentCollections?.GetValueOrDefault(root,root) ?? root;
         if (Heap != null) snapshots.Add(new(Heap.Current));
+        Labels[assertions] = $"obligation {Checks.Count+1}: {message}";
         Checks.Add(new(Bind($"(and {path} {failure})", true), message, result, abstractPath, Head));
         if (Trace != null) Traces[Checks[^1].Failure] = Trace.ToArray();
     }
@@ -100,7 +110,8 @@ internal sealed partial class Formula
             Encoding.UTF8.GetBytes(script.ToString() + System.Text.Json.JsonSerializer.Serialize(Checks))));
         if (trustedProofs?.Contains(key) == true)
             return new Report(method, "PROVED", $"{Checks.Count} obligations reused") { ProofKey = key, Reused = true };
-        using var solver = new Solver(Logic);
+        Profile = Options.Profile ? new SolverProfile(Options.Backend.ToString(),Logic,Options.CrossCheck) : null;
+        using ISmtSolver solver = new Solver(Logic, Options, Profile, Native);
         solver.Write(script.ToString());
         // All definitions are total equations. Only the preconditions restrict inputs.
         if (!solver.Sat()) return new(method, "INVALID", "Contradictory preconditions");
@@ -161,67 +172,5 @@ internal sealed partial class Formula
             return new Report(method, "UNKNOWN", prefix + broken.Message, inputs, result) { LoopHead = head };
         }
         return new(method, "FAILED", broken.Message, inputs, result);
-    }
-}
-
-// One Z3 subprocess per method, with a per-query timeout and a wall-clock cap.
-internal sealed class Solver : IDisposable
-{
-    internal const int TimeoutMs = 10000;
-    readonly Process process;
-    readonly Timer watchdog;
-    internal Solver(string logic)
-    {
-        process = Process.Start(new ProcessStartInfo("z3", "-in -smt2")
-        {
-            RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false
-        }) ?? throw new InvalidOperationException("Could not start z3");
-        watchdog = new Timer(_ => Stop(), null, 20000, Timeout.Infinite);
-        Write($"(set-option :timeout {Solver.TimeoutMs})\n(set-option :produce-models true)\n" + $"(set-logic {logic})");
-    }
-
-    internal void Write(string command) => process.StandardInput.WriteLine(command);
-    string Query(string command)
-    {
-        Write(command);
-        process.StandardInput.Flush();
-        string? reply = process.StandardOutput.ReadLine();
-        if (reply is null || reply.StartsWith("(error"))
-            throw new Unsupported($"Z3: {reply ?? "stopped or timed out"}");
-        return reply.Trim();
-    }
-    internal bool Sat() => Query("(check-sat)") switch
-    {
-        "sat" => true, "unsat" => false, var answer => throw new Unsupported($"Z3: {answer}")
-    };
-    internal string Value(string name)
-    {
-        string answer = Query($"(get-value ({name}))");
-        var match = Regex.Match(answer, @"^\(\(\w+\s+(true|false|#x(?:[0-9a-fA-F]{8}){1,2})\)\)$");
-        if (!match.Success) throw new Unsupported($"Unexpected model: {answer}");
-        return match.Groups[1].Value;
-    }
-    internal int Number(string expression)
-    {
-        string reply = Query($"(get-value ({expression}))");
-        string prefix = $"(({expression} ";
-        if (!reply.StartsWith(prefix,StringComparison.Ordinal) || !reply.EndsWith("))"))
-            throw new Unsupported($"Unexpected integer model: {reply}");
-        string value = reply[prefix.Length..^2];
-        if (value.StartsWith("(- ") && value.EndsWith(")")) value = "-" + value[3..^1];
-        return int.TryParse(value,out int n) ? n : throw new Unsupported("Integer model outside Int32");
-    }
-    internal ulong Bits(string name) => Convert.ToUInt64(Value(name)[2..], 16);
-    void Stop()
-    {
-        try { if (!process.HasExited) process.Kill(); }
-        catch (InvalidOperationException) { }
-    }
-    public void Dispose()
-    {
-        watchdog.Dispose();
-        Stop();
-        process.WaitForExit();
-        process.Dispose();
     }
 }

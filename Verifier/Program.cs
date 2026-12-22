@@ -9,6 +9,8 @@ if (args is ["--version"])
 if (args.Length == 0 || args.Contains("--help"))
 {
     Console.WriteLine("Usage: csprove assembly.dll [--method Namespace.Type.Method] [--json | --msbuild] [--obligation N] [--infer | --candidate EXPR]");
+    Console.WriteLine("Verification: [--solver process|native] [--cross-check] [--profile]");
+    Console.WriteLine("Evidence: --method Type.Name [--obligation N] [--export-smt2 FILE] [--core] [--certificate DIR --signature Cpc.eo]");
     Console.WriteLine("Counterexamples: --method Type.Name --find [--bound 0..5] [--minimize] [--replay JSON] [--xunit | --json]");
     Console.WriteLine("Repair: --method Type.Name --sources DIR (--diagnose | --repair [--replacement EXPR] [--apply])");
     return args.Length == 0 ? 2 : 0;
@@ -54,6 +56,9 @@ if (args.Contains("--find"))
     }
     catch (Exception e) { Console.Error.WriteLine($"Counterexample search error: {e.Message}"); return 2; }
 }
+var backend = CSProve.SolverBackend.Process;
+bool crossCheck = false, profile = false, core = false;
+string? export = null, certificate = null, signature = null;
 string? method = null;
 int? obligation = null;
 bool msbuild = false, json = false, reuse = false, infer = false;
@@ -61,7 +66,15 @@ string? candidate = null, sources = null, replacement = null;
 bool diagnose = false, repair = false, apply = false;
 for (int i = 1; i < args.Length; i++)
 {
-    if (args[i] == "--msbuild") msbuild = true;
+    if (args[i] == "--solver" && i+1 < args.Length && args[i+1] is "native" or "process")
+        backend = args[++i] == "native" ? CSProve.SolverBackend.Native : CSProve.SolverBackend.Process;
+    else if (args[i] == "--cross-check") crossCheck = true;
+    else if (args[i] == "--profile") profile = true;
+    else if (args[i] == "--core") core = true;
+    else if (args[i] == "--export-smt2" && i+1 < args.Length) export = args[++i];
+    else if (args[i] == "--certificate" && i+1 < args.Length) certificate = args[++i];
+    else if (args[i] == "--signature" && i+1 < args.Length) signature = args[++i];
+    else if (args[i] == "--msbuild") msbuild = true;
     else if (args[i] == "--json") json = true;
     else if (args[i] == "--repair") repair = true;
     else if (args[i] == "--diagnose") diagnose = true;
@@ -87,6 +100,11 @@ void ToolError(string message)
 
 try
 {
+    bool evidence = core || export != null || certificate != null;
+    if (signature != null && certificate == null) throw new ArgumentException("--signature requires --certificate.");
+    if (evidence && (method == null || msbuild)) throw new ArgumentException("Select one --method for evidence output without --msbuild.");
+    if ((evidence || crossCheck || profile || backend != CSProve.SolverBackend.Process) && (reuse || infer || candidate != null || repair || diagnose))
+        throw new ArgumentException("Solver options require fresh verification.");
     if (msbuild && (json || repair || diagnose || apply || sources != null || replacement != null || infer || reuse || candidate != null))
         throw new ArgumentException("--msbuild supports only --method.");
     if (repair || diagnose || apply || sources != null || replacement != null)
@@ -145,12 +163,33 @@ try
         if (infer) return 0;
         return inference.Candidates.Single().Status switch { "PROVED" => 0, "FAILED" => 1, _ => 2 };
     }
-    var reports = Checker.Verify(args[0], method, reuse ? JsonSerializer.Deserialize<HashSet<string>>(Console.ReadLine()!) : null, obligation);
+    var reports = Checker.Verify(args[0], method, reuse ? JsonSerializer.Deserialize<HashSet<string>>(Console.ReadLine()!) : null, obligation ?? (evidence ? 0 : null), new CSProve.SolverOptions(backend,crossCheck,profile));
+    if (evidence)
+    {
+        if (reports.Count != 1 || reports[0].SmtQuery is not string query)
+            throw new ArgumentException("Expected one method with a submitted solver query and a valid obligation.");
+        var selected = reports[0];
+        if (export != null) SolverEvidence.Save(export,query);
+        if (core) selected = selected with { UnsatCore = SolverEvidence.Core(selected,query,obligation) };
+        if (certificate != null)
+        {
+            if (selected.Status != "PROVED") throw new ArgumentException("Certificates require a proved method.");
+            selected = selected with { CheckedCertificate = SolverEvidence.Certify(query,certificate,
+                signature ?? Environment.GetEnvironmentVariable("CSPROVE_CPC_SIGNATURE")) };
+        }
+        reports[0] = selected;
+    }
     if (msbuild) BuildDiagnostics.Write(args[0], reports);
     else if (json) Console.WriteLine(JsonSerializer.Serialize(reports, new JsonSerializerOptions { WriteIndented = true }));
     else foreach (var r in reports)
     {
         Console.WriteLine($"{r.Status,-8} {r.Method}  {r.Detail}");
+        if (r.UnsatCore != null)
+            foreach (var assertion in r.UnsatCore) Console.WriteLine($"         core  {assertion}");
+        if (r.CheckedCertificate != null) Console.WriteLine($"         Ethos checked {r.CheckedCertificate}");
+        if (r.SolverProfile is {} stats)
+            Console.WriteLine($"         {stats.Backend} {stats.Logic}{(stats.ReusedContext ? " (reused context)" : "")}  {stats.Checks} checks {stats.CheckMilliseconds:F2} ms, {stats.ModelQueries} model queries" +
+                (stats.CrossCheck ? $", cvc5 {stats.CrossCheckMilliseconds:F2} ms" : ""));
         if (r.Decreases != null)
             Console.WriteLine($"         decreases {r.Decreases}  (group size {r.RecursiveGroup.Length})");
         if (r.Bounds is {} b) Console.WriteLine($"         {b.Parameter}[{b.Index}] with length {b.Length}");
@@ -178,7 +217,7 @@ try
 }
 catch (System.ComponentModel.Win32Exception e)
 {
-    ToolError($"Cannot launch Z3. Check PATH. {e.Message}");
+    ToolError($"Cannot launch solver. Check PATH. {e.Message}");
     return 2;
 }
 catch (Exception e) { ToolError($"Verification error: {e.Message}"); return 2; }

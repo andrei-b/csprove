@@ -19,7 +19,14 @@ public sealed record Report(string Method, string Status, string Detail,
     public int? WitnessId { get; init; }
     public BoundsWitness? Bounds { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SolverProfile? SolverProfile { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SmtQuery { get; init; }
+    [JsonIgnore] internal Dictionary<int,string>? AssertionLabels { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? UnsatCore { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CheckedCertificate { get; init; }
     public LoopContract[] Loops { get; init; } = [];
     public string? Decreases { get; init; }
     public string[] RecursiveGroup { get; init; } = [];
@@ -50,16 +57,20 @@ internal static partial class Checker
         ThrowIfSymbolsAreNotMatching = false
     });
 
-    public static List<Report> Verify(string file, string? filter = null, IReadOnlySet<string>? trustedProofs = null, int? obligation = null)
+    public static List<Report> Verify(string file, string? filter = null, IReadOnlySet<string>? trustedProofs = null, int? obligation = null, CSProve.SolverOptions? options = null)
     {
         using var module = Open(file);
-        return Analyze(module,filter,trustedProofs,obligation);
+        return Analyze(module,filter,trustedProofs,obligation,options:options);
     }
 
     // A proposed assertion is private to this one analysis. Dependencies always use their declared contracts.
     internal static List<Report> Analyze(ModuleDefinition module, string? filter, IReadOnlySet<string>? trustedProofs = null,
-        int? obligation = null, MethodDefinition? targetMethod = null, Proposal? proposal = null)
+        int? obligation = null, MethodDefinition? targetMethod = null, Proposal? proposal = null, CSProve.SolverOptions? options = null)
     {
+        options ??= new();
+        if (options.CrossCheck || options.Profile || options.Backend == CSProve.SolverBackend.Native)
+            trustedProofs = null;
+        using var native = options.Backend == CSProve.SolverBackend.Native ? new NativeContexts() : null;
         var registry = module.GetTypes().SelectMany(t => t.Methods)
             .Where(m => m.CustomAttributes.Any(a => a.AttributeType.FullName is Requires or Ensures or Modifies or Decreases)
                 || (!m.IsStatic && (m.IsConstructor || m.IsPublic) &&
@@ -109,7 +120,7 @@ internal static partial class Checker
             string[] pre = [], post = [];
             string? measure = null;
             List<Loop> loops = [];
-            var f = new Formula();
+            var f = new Formula { Native = native, Options = options };
             Report report;
             try
             {
@@ -161,12 +172,12 @@ internal static partial class Checker
                     throw new Unsupported("Expected int or supported collection inputs and an int or void result");
                 Report Check(bool integer)
                 {
-                    f = new Formula { Integer = integer, Extended = extended };
+                    f = new Formula { Native = native, Options = options, Integer = integer, Extended = extended };
                     var names = m.Parameters.ToDictionary(p => p.Name, p => $"a{p.Index}");
                     if (collections) f.ConfigureCollections(m, names);
                     foreach (var p in m.Parameters) f.Input(names[p.Name], f.Arrays.Contains(names[p.Name]) ? MetadataType.Array : p.ParameterType.MetadataType);
                     var env = integer ? f.EntryTerms(names) : m.Environment(names);
-                    foreach (string spec in pre) f.Assume(Specification.Parse(spec, env, integer));
+                    foreach (string spec in pre) f.Assume(Specification.Parse(spec, env, integer), "requires " + spec);
                     if (group.Length > 0)
                     {
                         if (group.Length > 1 && extended)
@@ -200,6 +211,7 @@ internal static partial class Checker
                 }
                 else report = Check(false);
             }
+            catch (SolverDisagreement e) { report = new(name, "UNKNOWN", e.Message); }
             catch (Unsupported e) { report = new(name, "UNKNOWN", e.Message); }
             catch (BadContract e) { report = new(name, "INVALID", e.Message); }
             active.Remove(m);
@@ -211,7 +223,9 @@ internal static partial class Checker
                 Blocks = ControlFlowGraph.Blocks(m),
                 WitnessId = f.WitnessId,
                 Bounds = f.Bounds,
+                SolverProfile = f.Profile,
                 SmtQuery = f.Query(obligation),
+                AssertionLabels = obligation == null ? null : f.Labels,
                 Loops = loops.Select(l => l.Contract).ToArray(),
                 Decreases = measure,
                 RecursiveGroup = group.Select(x => x.FullName).ToArray(),

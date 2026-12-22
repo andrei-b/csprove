@@ -2,6 +2,12 @@ using MiniRattle.Verification;
 
 namespace CSProve;
 
+/// <summary>Choose the external Z3 executable or the in-process libz3 native interface.</summary>
+public enum SolverBackend { Process, Native }
+
+/// <summary>CrossCheck requires cvc5 to confirm both satisfiability checks for each method.</summary>
+public sealed record SolverOptions(SolverBackend Backend = SolverBackend.Process, bool CrossCheck = false, bool Profile = false);
+
 /// <summary>Outcome for a single annotated method.</summary>
 public enum Verdict { Proved, Failed, Invalid, Unknown }
 
@@ -44,10 +50,15 @@ public static class ContractVerifier
     /// <param name="assemblyPath">Path to a compiled managed assembly. Z3 must be on PATH.</param>
     /// <param name="method">Qualified method name, full Cecil signature, or null for all annotated methods.</param>
     /// <returns>All matching verdicts. Assembly loading and solver launch errors propagate as exceptions.</returns>
-    public static VerificationResult Verify(string assemblyPath, string? method = null)
+    public static VerificationResult Verify(string assemblyPath, string? method = null) =>
+        Verify(assemblyPath, method, new SolverOptions());
+
+    /// <summary>Verify with explicit, per-request solver options.</summary>
+    public static VerificationResult Verify(string assemblyPath, string? method, SolverOptions options)
     {
+        ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(assemblyPath);
         if (method != null) ArgumentException.ThrowIfNullOrWhiteSpace(method);
-        return new VerificationResult(Checker.Verify(assemblyPath, method));
+        return new VerificationResult(Checker.Verify(assemblyPath, method, options:options));
     }
 }

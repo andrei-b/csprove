@@ -9,7 +9,7 @@ from xml.sax.saxutils import quoteattr
 
 root = Path(__file__).resolve().parents[1]
 feed = root / "artifacts/packages"
-version = "1.3.0"
+version = "1.3.1"
 
 with tempfile.TemporaryDirectory(prefix="csprove packages ") as folder:
     work = Path(folder)
@@ -62,8 +62,8 @@ public static class Consumer
     public static int Count(int n) => n == 0 ? 0 : 1 + Count(n - 1);
     public static int Main()
     {
-        var proof = ContractVerifier.Verify(typeof(Consumer).Assembly.Location);
-        return proof.Methods.Count == 5 && proof.ExitCode == 2 &&
+        var proof = ContractVerifier.Verify(typeof(Consumer).Assembly.Location, null, new SolverOptions(Profile:true));
+        return proof.Methods.All(m => m.Verdict == Verdict.Invalid || m.Evidence.SolverProfile?.Checks == 2) && proof.Methods.Count == 5 && proof.ExitCode == 2 &&
             proof.Methods.Single(m => m.Method == "Consumer.Count").Verdict == Verdict.Proved &&
             proof.Methods.Single(m => m.Method == "Consumer.Set").Verdict == Verdict.Proved &&
             proof.Methods.Single(m => m.Method == "Consumer.Good").Verdict == Verdict.Proved &&

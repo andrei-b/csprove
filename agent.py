@@ -293,7 +293,7 @@ def serve(index):
             if action == "initialize":
                 v = p.get("protocolVersion")
                 reply["result"] = dict(protocolVersion=v if v in versions else versions[0],
-                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"1.3.0"})
+                    capabilities={"tools":{}},serverInfo={"name":"minirattle","version":"1.3.1"})
             elif action == "ping":
                 reply["result"] = {}
             elif action == "tools/list":

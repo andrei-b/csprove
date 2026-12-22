@@ -21,6 +21,10 @@ jobs:
           python -m pip install z3-solver==4.12.2.0
       - name: Check proofs and expected counterexamples
         run: bash check.sh
+      - name: Test SMT exports, unsat cores and native Z3
+        run: |
+          export LD_LIBRARY_PATH="$(python -c 'import pathlib,z3; print(pathlib.Path(z3.__file__).parent / "lib")'):$LD_LIBRARY_PATH"
+          python Tests/test_solvers.py --native
       - name: Test compiler and build diagnostics
         run: python Tests/test_build.py
       - name: Test MCP and repair

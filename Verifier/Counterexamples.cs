@@ -47,13 +47,13 @@ internal static partial class Checker
 
             // Exclude range approximations. The interpreter guards every subsequent path against overflow.
             var checks = f.Checks.Where(c => !c.Abstract && !c.Message.Contains("Int32 range")).ToList();
-            using var solver = new Solver(arrays ? "ALL" : "QF_BV");
+            using ISmtSolver solver = new Solver(arrays ? "ALL" : "QF_BV");
             solver.Write(f.Script);
             string Literal(int n) => !arrays ? Term.Literal(n) : n < 0 ? $"(- {-(long)n})" : $"{n}";
             string Eq(string x, int n) => $"(= {x} {Literal(n)})";
             void Assert(string expr) => solver.Write($"(assert {expr})");
             int Number(string x) => arrays ? solver.Number(x) : unchecked((int)solver.Bits(x));
-            solver.Write("(push 1)");
+            solver.Push();
             if (replay is {} input)
             {
                 if (input.ValueKind != JsonValueKind.Object || input.EnumerateObject().Count() != names.Count)
@@ -72,15 +72,15 @@ internal static partial class Checker
                 }
             }
             if (!solver.Sat()) return new("OUT_OF_DOMAIN",method,bound,"No inputs satisfy the preconditions and input bounds");
-            solver.Write("(push 1)");
+            solver.Push();
             Assert($"(or false {string.Join(" ", checks.Select(c => c.Failure))})");
             if (!solver.Sat()) return new("NOT_FOUND",method,bound,"No modeled failure within the bounds. This is not a proof.");
             var initial = checks.First(c => solver.Value(c.Failure) == "true");
             var same = checks.Where(c => c.Message == initial.Message).ToList();
             if (minimize && replay != null)
             {
-                solver.Write("(pop 2)");
-                solver.Write("(push 1)");
+                solver.Pop(2);
+                solver.Push();
                 // Do not enlarge a supplied witness while simplifying another parameter.
                 void Limit(string x, int n)
                 {
@@ -109,10 +109,10 @@ internal static partial class Checker
             {
                 foreach (int n in choices)
                 {
-                    solver.Write("(push 1)");
+                    solver.Push();
                     Assert(Eq(x,n));
                     if (solver.Sat()) { scopes++; return; }
-                    solver.Write("(pop 1)");
+                    solver.Pop();
                 }
             }
             if (minimize)
@@ -152,9 +152,9 @@ internal static partial class Checker
                 }).ToArray();
             }
             // Discard all search decisions, then replay from entry with every argument fixed.
-            solver.Write($"(pop {scopes})");
+            solver.Pop(scopes);
             foreach (string constraint in fixedInputs) Assert(constraint);
-            solver.Write("(push 1)");
+            solver.Push();
             Assert($"(or {string.Join(" ", same.Select(c => c.Failure))})");
             if (!solver.Sat()) throw new Unsupported("Witness did not replay");
             var broken = same.First(c => solver.Value(c.Failure) == "true");
@@ -163,7 +163,7 @@ internal static partial class Checker
                 t.Symbols.ToDictionary(p => p.Key, p => Number(p.Value)))).ToList();
             trace.Add(new(broken.Message.Split(' ')[0] + (result == null ? " exception" : " return"),
                 result is int actual ? new() { ["result"] = actual } : new()));
-            solver.Write("(pop 1)");
+            solver.Pop();
             bool generate = true;
             int? expected = null;
             if (result != null)

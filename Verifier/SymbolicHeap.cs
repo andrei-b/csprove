@@ -197,7 +197,7 @@ internal sealed class SymbolicHeap
         return "";
     }
 
-    internal Dictionary<string,ObjectView?> Snapshot(Solver solver, Dictionary<string,string> state)
+    internal Dictionary<string,ObjectView?> Snapshot(ISmtSolver solver, Dictionary<string,string> state)
     {
         var view = new Dictionary<string,ObjectView?>();
         foreach (var root in roots)
